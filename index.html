@@ -305,15 +305,23 @@
         }
         .modal-header {
             border-bottom: 1px solid var(--border-color);
-            background: rgba(255,255,255,0.95);
+            background: var(--bg-card);
             border-radius: 20px 20px 0 0;
             backdrop-filter: blur(10px);
         }
         .modal-footer {
             border-top: 1px solid var(--border-color);
-            background: rgba(255,255,255,0.95);
+            background: var(--bg-card);
             border-radius: 0 0 20px 20px;
             backdrop-filter: blur(10px);
+        }
+        [data-theme="dark"] .modal-header .btn-close {
+            filter: invert(1) grayscale(100%) brightness(200%);
+        }
+        [data-theme="dark"] .input-group-text {
+            background-color: var(--bg-hover);
+            color: var(--text-main);
+            border-color: var(--border-color);
         }
 
         #loginView, #dashboardView, #calendarViewWrapper {
@@ -468,6 +476,50 @@ input.text-main-custom, .text-main-custom { color: var(--text-main) !important; 
     background-color: var(--text-muted);
     color: var(--bg-card);
 }
+
+/* Settlement Reconciliation & Discrepancy Styles */
+.reconcile-summary-box {
+    background-color: var(--bg-hover);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 10px 12px;
+}
+.diff-negative { color: #dc3545 !important; }
+.diff-positive { color: #198754 !important; }
+.diff-zero { color: var(--text-muted) !important; }
+[data-theme="dark"] .diff-negative { color: #ff6b7a !important; }
+[data-theme="dark"] .diff-positive { color: #51cf66 !important; }
+
+.reconcile-diff-card {
+    transition: background 0.25s ease, border-color 0.25s ease;
+}
+.reconcile-diff-card.diff-card-negative {
+    background: linear-gradient(135deg, #ffe3e3, #ffc9c9);
+    color: #212529;
+}
+.reconcile-diff-card.diff-card-positive {
+    background: linear-gradient(135deg, #d3f9d8, #b2f2bb);
+    color: #212529;
+}
+.reconcile-diff-card.diff-card-zero {
+    background: linear-gradient(135deg, #e9ecef, #dee2e6);
+    color: #212529;
+}
+.stats-filter-pill {
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-card);
+    color: var(--text-main);
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 5px 12px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+.stats-filter-pill.active {
+    background-color: var(--brand-primary);
+    border-color: var(--brand-primary);
+    color: #ffffff;
+}
 </style>
 </head>
 <body>
@@ -604,6 +656,7 @@ input.text-main-custom, .text-main-custom { color: var(--text-main) !important; 
                         <option value="all">全部狀態</option>
                         <option value="unsettled">未入帳</option>
                         <option value="settled">已入帳</option>
+                        <option value="discrepancy">僅看有落差</option>
                     </select>
                     <button id="exportBtn" class="btn btn-sm btn-outline-success rounded-pill shadow-sm" style="display: none;">
                         <i class="bi bi-download"></i> 匯出
@@ -662,7 +715,42 @@ input.text-main-custom, .text-main-custom { color: var(--text-main) !important; 
                 </div>
             </div>
 
+            <!-- Reconciliation Overview (Expected vs Actual Settled) -->
+            <div class="d-flex justify-content-between align-items-center mb-2">
+                <h6 class="fw-bold m-0 text-main-custom"><i class="bi bi-arrow-left-right me-1 text-primary"></i>入帳對帳總覽（實領 vs 應領）</h6>
+                <span class="small text-muted" id="statSettledCountLabel">已入帳 0 筆</span>
+            </div>
+            <div class="row g-2 mb-3">
+                <div class="col-6">
+                    <div class="card border-0 rounded-4 shadow-sm h-100 p-3" style="background: linear-gradient(135deg, #e7f5ff, #d0ebff);">
+                        <div class="small fw-bold mb-1" style="color: #212529;"><i class="bi bi-file-earmark-text me-1"></i>應入帳加總</div>
+                        <h4 class="fw-bold m-0" style="color: #212529;">$<span id="statSettledExpected">0</span></h4>
+                        <div class="mt-1" style="font-size: 0.75rem; color: #495057;">已入帳紀錄之原紀錄金額</div>
+                    </div>
+                </div>
+                <div class="col-6">
+                    <div class="card border-0 rounded-4 shadow-sm h-100 p-3" style="background: linear-gradient(135deg, #e6fcf5, #c3fae8);">
+                        <div class="small fw-bold mb-1" style="color: #212529;"><i class="bi bi-bank me-1"></i>實際入帳加總</div>
+                        <h4 class="fw-bold m-0" style="color: #087f5b;">$<span id="statSettledActual">0</span></h4>
+                        <div class="mt-1" style="font-size: 0.75rem; color: #495057;">實際核發入帳金額</div>
+                    </div>
+                </div>
+                <div class="col-12">
+                    <div id="statDiffCard" class="card border-0 rounded-4 shadow-sm p-3 reconcile-diff-card diff-card-zero">
+                        <div class="d-flex justify-content-between align-items-center">
+                            <div>
+                                <div class="small fw-bold mb-1"><i class="bi bi-calculator me-1"></i>落差加總（實際入帳 − 應入帳）</div>
+                                <div class="small" id="statDiffDetail" style="opacity: 0.85;">尚無已入帳紀錄</div>
+                            </div>
+                            <h3 class="fw-bold m-0 text-end" id="statTotalDiff">$0</h3>
+                        </div>
+                        <div class="small mt-2 pt-2 border-top" id="statUnsettledNote" style="border-color: rgba(0,0,0,0.1) !important; opacity: 0.85; display: none;"></div>
+                    </div>
+                </div>
+            </div>
+
             <!-- Overview Cards -->
+            <h6 class="fw-bold text-main-custom mb-2"><i class="bi bi-pie-chart-fill me-1 text-primary"></i>費用分類總覽（原紀錄）</h6>
             <div class="row g-2 mb-4">
                 <div class="col-6">
                     <div class="card border-0 rounded-4 shadow-sm h-100 p-3" style="background: linear-gradient(135deg, #e0f7fa, #b2ebf2);">
@@ -696,14 +784,22 @@ input.text-main-custom, .text-main-custom { color: var(--text-main) !important; 
                 </div>
                 <div class="col-6">
                     <div class="card border-0 rounded-4 shadow-sm h-100 p-3" style="background: linear-gradient(135deg, var(--brand-primary), #3f51b5);">
-                        <div class="text-white small fw-bold mb-1"><i class="bi bi-cash-stack me-1"></i>總計金額</div>
+                        <div class="text-white small fw-bold mb-1"><i class="bi bi-cash-stack me-1"></i>原紀錄總計</div>
                         <h4 class="text-white fw-bold m-0">$<span id="statTotal">0</span></h4>
                     </div>
                 </div>
             </div>
 
             <!-- Detailed Breakdown -->
-            <h5 class="fw-bold text-main-custom mb-3">明細列表</h5>
+            <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+                <h5 class="fw-bold text-main-custom m-0">明細列表</h5>
+                <div id="statsFilterBar" class="d-flex gap-1 flex-wrap">
+                    <button type="button" class="stats-filter-pill active" data-stats-filter="all">全部 <span id="statsCountAll">0</span></button>
+                    <button type="button" class="stats-filter-pill" data-stats-filter="settled">已入帳 <span id="statsCountSettled">0</span></button>
+                    <button type="button" class="stats-filter-pill" data-stats-filter="discrepancy">有落差 <span id="statsCountDiff">0</span></button>
+                    <button type="button" class="stats-filter-pill" data-stats-filter="unsettled">未入帳 <span id="statsCountUnsettled">0</span></button>
+                </div>
+            </div>
             <div id="statsBreakdownContainer" class="d-flex flex-column gap-3">
                 <!-- Breakdown items injected by JS -->
             </div>
@@ -762,13 +858,23 @@ input.text-main-custom, .text-main-custom { color: var(--text-main) !important; 
                         <label for="settleDateInput" class="form-label text-muted small fw-bold">入帳日期</label>
                         <input type="date" id="settleDateInput" class="form-control ios-input">
                     </div>
-                    <div class="mb-1">
+                    <div class="mb-3">
                         <label for="settleAmountInput" class="form-label text-muted small fw-bold">實際入帳金額</label>
                         <div class="input-group">
                             <span class="input-group-text">$</span>
                             <input type="number" id="settleAmountInput" class="form-control ios-input" min="0" step="1" placeholder="請輸入實際核發金額">
                         </div>
                         <div class="form-text text-muted small">系統計算金額會自動帶入，可依實際核發金額修改</div>
+                    </div>
+                    <div class="reconcile-summary-box small" id="settleDiffPreviewBox">
+                        <div class="d-flex justify-content-between mb-1">
+                            <span class="text-muted">原紀錄應入帳</span>
+                            <span class="fw-bold text-main-custom" id="settleExpectedDisplay">$0</span>
+                        </div>
+                        <div class="d-flex justify-content-between">
+                            <span class="text-muted">預估金額落差</span>
+                            <span class="fw-bold diff-zero" id="settleDiffPreview">$0（金額相符）</span>
+                        </div>
                     </div>
                 </div>
                 <div class="modal-footer border-0 pt-0 pb-4 px-4 d-flex gap-2">
