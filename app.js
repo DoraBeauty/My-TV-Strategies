@@ -32,6 +32,7 @@ import {
     updateEquipmentSummaryUI
 } from './js/equipment.js';
 import { initSettings, loadSettings } from './js/settings.js';
+import { updateFormSuggestions, findMatchingSavedLocation } from './js/suggestions.js';
 
 // UI Elements
 const appLoading = document.getElementById('appLoading');
@@ -565,6 +566,8 @@ const createCompanionInput = (value = '', index) => {
     input.type = 'text';
     input.className = 'ios-input companion-input flex-grow-1';
     input.placeholder = `人員`;
+    input.setAttribute('list', 'companionSuggestions');
+    input.setAttribute('autocomplete', 'off');
     if (value) input.value = value;
     input.addEventListener('input', updateDriverOptions);
 
@@ -1209,6 +1212,8 @@ window.addEventListener('authReady', () => {
             appState.currentRecords.forEach(r => renderRecordCard(r));
         }
 
+        updateFormSuggestions();
+
         if (unsettledTotal > 0) {
             unsettledBadgeBtn.textContent = `未入帳 $${unsettledTotal.toLocaleString()}`;
             unsettledBadgeBtn.className = 'btn btn-sm btn-danger rounded-pill px-3 me-2 fw-bold shadow-sm';
@@ -1446,6 +1451,11 @@ const renderRecordCard = (record, container = recordsContainer) => {
         `;
     }
 
+    const matchedLocation = findMatchingSavedLocation(record.location);
+    const navLinkHtml = matchedLocation
+        ? ` <a href="${escapeHtml(matchedLocation.mapUrl)}" target="_blank" rel="noopener noreferrer" class="badge bg-primary bg-opacity-10 text-primary border border-primary border-opacity-25 text-decoration-none rounded-pill ms-1" title="開啟陣地導航"><i class="bi bi-cursor-fill me-1"></i>導航</a>`
+        : '';
+
     col.innerHTML = `
         <div class="${cardClass}">
             <div class="card-body">
@@ -1453,7 +1463,9 @@ const renderRecordCard = (record, container = recordsContainer) => {
                     <h5 class="card-title fw-bold m-0 text-truncate text-main-custom">${escapeHtml(record.tripName)}</h5>
                     ${statusHtml}
                 </div>
-                <div class="small text-primary mb-2"><i class="bi bi-geo-alt-fill me-1"></i>${escapeHtml(record.location)} ${record.visitingUnit ? '('+escapeHtml(record.visitingUnit)+')' : ''}</div>
+                <div class="small text-primary mb-2 d-flex align-items-center flex-wrap gap-1">
+                    <span><i class="bi bi-geo-alt-fill me-1"></i>${escapeHtml(record.location)} ${record.visitingUnit ? '('+escapeHtml(record.visitingUnit)+')' : ''}</span>${navLinkHtml}
+                </div>
                 <div class="small text-muted mb-2"><i class="bi bi-clock me-1"></i>${record.startTime.replace('T', ' ')} ~<br>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;${record.endTime.replace('T', ' ')}</div>
 
                 <div class="d-flex justify-content-between text-muted small border-top pt-2 mt-2" style="border-color: var(--border-color) !important;">
@@ -2050,7 +2062,11 @@ unsettledBadgeBtn.addEventListener('click', () => {
 initCalendar(renderRecordCard);
 initCsvExport();
 initStats();
-initLocations();
+initLocations(() => {
+    if (appState.currentRecords && appState.currentRecords.length > 0 && typeof renderFilteredRecordsList === 'function') {
+        renderFilteredRecordsList();
+    }
+});
 initSettings(() => {
     if (transportTypeSelect && transportTypeSelect.value === "public") {
         handlePublicTransitChange();

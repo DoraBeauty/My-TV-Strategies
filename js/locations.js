@@ -4,11 +4,20 @@ import {
 import { appState, db } from './state.js';
 import { escapeHtml, withTimeout } from './utils.js';
 import { showToast } from './toast.js';
+import { updateFormSuggestions } from './suggestions.js';
 
 let unsubscribeLocations = null;
 let locationToDeleteId = null;
 let locationModal = null;
 let deleteLocationConfirmModal = null;
+let onLocationsUpdatedCb = null;
+
+function notifyLocationsUpdated() {
+    updateFormSuggestions();
+    if (typeof onLocationsUpdatedCb === 'function') {
+        onLocationsUpdatedCb();
+    }
+}
 
 export function loadLocations() {
     if (unsubscribeLocations) {
@@ -20,6 +29,7 @@ export function loadLocations() {
     if (currentUser && currentUser.isGuest) {
         appState.currentLocations = JSON.parse(localStorage.getItem('guest_locations') || '[]');
         renderLocations();
+        notifyLocationsUpdated();
         return;
     }
 
@@ -42,6 +52,7 @@ export function loadLocations() {
             });
 
             renderLocations();
+            notifyLocationsUpdated();
         }, (error) => {
             console.error('Error loading locations:', error);
             if (locationsContainer) {
@@ -210,7 +221,8 @@ export function renderLocations() {
     });
 }
 
-export function initLocations() {
+export function initLocations(onLocationsUpdated = null) {
+    onLocationsUpdatedCb = onLocationsUpdated;
     const locationModalEl = document.getElementById('locationModal');
     const deleteLocationModalEl = document.getElementById('deleteLocationConfirmModal');
     if (locationModalEl) locationModal = new bootstrap.Modal(locationModalEl);
