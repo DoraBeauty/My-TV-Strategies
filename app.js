@@ -54,6 +54,54 @@ function getCompleteTransportCost(record) {
     return cost;
 }
 
+// Helpers for settlement reconciliation (expected vs actual deposited amount)
+function getExpectedAmount(record) {
+    if (typeof record.totalAmount === 'number' && !isNaN(record.totalAmount)) {
+        return record.totalAmount;
+    }
+    let receiptSum = 0;
+    if (record.receipts) {
+        record.receipts.forEach(x => { receiptSum += parseFloat(x.price) || 0; });
+    }
+    return (parseFloat(record.allowance) || 0) + getCompleteTransportCost(record) + receiptSum;
+}
+
+function getActualSettledAmount(record) {
+    if (!record.isSettled) return null;
+    if (typeof record.settledAmount === 'number' && !isNaN(record.settledAmount)) {
+        return record.settledAmount;
+    }
+    // Backward compatibility: older settled records without settledAmount are treated as matching expected
+    return getExpectedAmount(record);
+}
+
+function getSettlementDiff(record) {
+    if (!record.isSettled) return null;
+    return getActualSettledAmount(record) - getExpectedAmount(record);
+}
+
+function formatSignedCurrency(amount) {
+    const absFormatted = Math.abs(amount).toLocaleString();
+    if (amount > 0) return `+$${absFormatted}`;
+    if (amount < 0) return `-$${absFormatted}`;
+    return '$0';
+}
+
+function getDiffColorClass(diff) {
+    if (diff < 0) return 'diff-negative';
+    if (diff > 0) return 'diff-positive';
+    return 'diff-zero';
+}
+
+function formatDateInputLocal(dateVal) {
+    const d = dateVal ? new Date(dateVal) : new Date();
+    const target = isNaN(d.getTime()) ? new Date() : d;
+    const yyyy = target.getFullYear();
+    const mm = String(target.getMonth() + 1).padStart(2, '0');
+    const dd = String(target.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+}
+
 // UI Elements
 const appLoading = document.getElementById('appLoading');
 const loginView = document.getElementById('loginView');
@@ -1717,6 +1765,10 @@ window.addEventListener('authReady', () => {
             renderCustomCalendar();
         }
 
+        if (statsViewWrapper && statsViewWrapper.style.display !== 'none' && typeof calculateAndRenderStats === 'function') {
+            calculateAndRenderStats();
+        }
+
         // Also ensure audit logs are pre-fetched and available when switching
         fetchAndRenderAuditLogs();
 
@@ -1886,15 +1938,57 @@ const renderRecordCard = (record, container = recordsContainer) => {
 
     let cardClass = record.isSettled ? 'card record-card status-settled bg-custom-card text-main-custom' : 'card record-card bg-custom-card text-main-custom';
 
+    const expectedAmount = getExpectedAmount(record);
+    const actualSettledAmount = getActualSettledAmount(record);
+    const settlementDiff = getSettlementDiff(record);
+
     // settled logic
     let actionBtnHtml = '';
     if (record.isSettled) {
         const diffDays = Math.ceil(Math.abs(new Date() - (record.settledAt ? new Date(record.settledAt) : new Date())) / (1000 * 60 * 60 * 24));
+        const editSettleBtn = `<button class="btn btn-sm btn-outline-success flex-fill toggle-settle-btn rounded-pill fw-bold" data-id="${record.id}" data-action="edit-settle"><i class="bi bi-cash-coin"></i> 修改實際入帳</button>`;
         if (diffDays <= 30) {
-            actionBtnHtml = `<button class="btn btn-sm btn-outline-secondary w-100 mt-3 toggle-settle-btn rounded-pill fw-bold" data-id="${record.id}" data-action="undo"><i class="bi bi-arrow-counterclockwise"></i> 復原未入帳</button>`;
+            actionBtnHtml = `
+                <div class="d-flex gap-2 mt-2">
+                    ${editSettleBtn}
+                    <button class="btn btn-sm btn-outline-secondary flex-fill toggle-settle-btn rounded-pill fw-bold" data-id="${record.id}" data-action="undo"><i class="bi bi-arrow-counterclockwise"></i> 復原未入帳</button>
+                </div>`;
+        } else {
+            actionBtnHtml = `<div class="d-flex mt-2">${editSettleBtn}</div>`;
         }
     } else {
         actionBtnHtml = `<button class="btn btn-sm btn-outline-primary w-100 mt-3 toggle-settle-btn rounded-pill fw-bold" data-id="${record.id}" data-action="settle"><i class="bi bi-check2-circle"></i> 標記為已入帳</button>`;
+    }
+
+    let totalsHtml = '';
+    if (record.isSettled) {
+        const diffClass = getDiffColorClass(settlementDiff);
+        const diffLabel = settlementDiff === 0 ? '$0（金額相符）' : formatSignedCurrency(settlementDiff);
+        totalsHtml = `
+            <div class="mt-3 reconcile-summary-box">
+                <div class="d-flex justify-content-between align-items-center small mb-1">
+                    <span class="text-muted">應入帳（原紀錄）</span>
+                    <span class="fw-bold text-main-custom">$${expectedAmount.toLocaleString()}</span>
+                </div>
+                <div class="d-flex justify-content-between align-items-center small mb-1">
+                    <span class="text-muted">實際入帳</span>
+                    <span class="fw-bold text-success fs-6">$${actualSettledAmount.toLocaleString()}</span>
+                </div>
+                <div class="d-flex justify-content-between align-items-center small pt-1 mt-1 border-top" style="border-color: var(--border-color) !important;">
+                    <span class="text-muted fw-bold">金額落差</span>
+                    <span class="fw-bold ${diffClass}">${diffLabel}</span>
+                </div>
+            </div>
+        `;
+    } else {
+        totalsHtml = `
+            <div class="mt-3 pt-2 border-top d-flex justify-content-between align-items-center" style="border-color: var(--border-color) !important;">
+                <span class="fw-bold text-main-custom">總計（應入帳）</span>
+                <div class="text-end">
+                    <span class="fw-bold text-danger fs-5">$${expectedAmount.toLocaleString()}</span>
+                </div>
+            </div>
+        `;
     }
 
     col.innerHTML = `
@@ -1914,13 +2008,7 @@ const renderRecordCard = (record, container = recordsContainer) => {
                 ${detailsHtml}
                 ${receiptsHtml}
 
-                <div class="mt-3 pt-2 border-top d-flex justify-content-between align-items-center" style="border-color: var(--border-color) !important;">
-                    <span class="fw-bold text-main-custom">總計</span>
-                    <div class="text-end">
-                        <span class="fw-bold text-danger fs-5">$${record.totalAmount}</span>
-                        ${(record.isSettled && typeof record.settledAmount === 'number' && record.settledAmount !== record.totalAmount) ? `<div class="small text-muted fw-bold">實際入帳：$${record.settledAmount.toLocaleString()}</div>` : ''}
-                    </div>
-                </div>
+                ${totalsHtml}
 
                 <div class="d-flex gap-2 mt-3">
                     <button class="btn btn-custom-light btn-sm flex-fill edit-record-btn text-primary fw-bold rounded-pill" data-id="${record.id}"><i class="bi bi-pencil-square"></i> 編輯</button>
@@ -1931,6 +2019,72 @@ const renderRecordCard = (record, container = recordsContainer) => {
         </div>
     `;
     container.appendChild(col);
+};
+
+// Handle Settle/Edit-Settle Modal State & Live Preview
+let pendingSettleDocId = null;
+let pendingSettleMode = 'settle';
+let pendingSettleExpected = 0;
+const settleDateModal = new bootstrap.Modal(document.getElementById('settleDateModal'));
+
+const updateSettleDiffPreview = () => {
+    const expectedEl = document.getElementById('settleExpectedDisplay');
+    const previewEl = document.getElementById('settleDiffPreview');
+    const amountInput = document.getElementById('settleAmountInput');
+    if (!expectedEl || !previewEl || !amountInput) return;
+
+    expectedEl.textContent = `$${pendingSettleExpected.toLocaleString()}`;
+    const entered = parseFloat(amountInput.value);
+    if (isNaN(entered)) {
+        previewEl.className = 'fw-bold diff-zero';
+        previewEl.textContent = '--';
+        return;
+    }
+
+    const diff = entered - pendingSettleExpected;
+    previewEl.className = `fw-bold ${getDiffColorClass(diff)}`;
+    if (diff < 0) {
+        previewEl.textContent = `${formatSignedCurrency(diff)}（少入帳）`;
+    } else if (diff > 0) {
+        previewEl.textContent = `${formatSignedCurrency(diff)}（多入帳）`;
+    } else {
+        previewEl.textContent = '$0（金額相符）';
+    }
+};
+
+const settleAmountInputEl = document.getElementById('settleAmountInput');
+if (settleAmountInputEl) {
+    settleAmountInputEl.addEventListener('input', updateSettleDiffPreview);
+}
+
+const openSettleModal = (docId, mode = 'settle') => {
+    const record = currentRecords.find(r => r.id === docId);
+    if (!record) return;
+
+    pendingSettleDocId = docId;
+    pendingSettleMode = mode;
+    pendingSettleExpected = getExpectedAmount(record);
+
+    const modalTitleEl = document.getElementById('settleDateModalLabel');
+    if (modalTitleEl) {
+        modalTitleEl.textContent = mode === 'edit-settle' ? '修改實際入帳資訊' : '標記為已入帳';
+    }
+
+    const initialDate = (mode === 'edit-settle' && record.settledAt)
+        ? formatDateInputLocal(record.settledAt)
+        : formatDateInputLocal(new Date());
+    document.getElementById('settleDateInput').value = initialDate;
+
+    const amountInput = document.getElementById('settleAmountInput');
+    if (amountInput) {
+        const initialAmount = (typeof record.settledAmount === 'number' && !isNaN(record.settledAmount))
+            ? record.settledAmount
+            : pendingSettleExpected;
+        amountInput.value = initialAmount;
+    }
+
+    updateSettleDiffPreview();
+    settleDateModal.show();
 };
 
 // Handle Settle Date Confirmation
@@ -1961,8 +2115,8 @@ document.getElementById('confirmSettleBtn').addEventListener('click', async () =
         confirmBtn.disabled = true;
         const { db, doc, updateDoc } = window.firebaseData;
 
-        // Parse date string into full ISO string to match DB format
-        const settleDateObj = new Date(settleDateStr);
+        // Use noon local time to prevent off-by-one day shifts across timezones
+        const settleDateObj = new Date(`${settleDateStr}T12:00:00`);
         await updateDoc(doc(db, 'records', pendingSettleDocId), {
             isSettled: true,
             settledAt: settleDateObj.toISOString(),
@@ -1971,14 +2125,15 @@ document.getElementById('confirmSettleBtn').addEventListener('click', async () =
 
         const record = currentRecords.find(r => r.id === pendingSettleDocId);
         if (record) {
-            logAction('settle', record.tripName, { settledDate: settleDateStr.replace(/-/g, '/'), settledAmount: settleAmount });
+            const actionType = pendingSettleMode === 'edit-settle' ? 'update_settle' : 'settle';
+            logAction(actionType, record.tripName, {
+                settledDate: settleDateStr.replace(/-/g, '/'),
+                settledAmount: settleAmount,
+                expectedAmount: getExpectedAmount(record)
+            });
         }
 
-        const modalEl = document.getElementById('settleDateModal');
-        if (modalEl) {
-            const modalInstance = bootstrap.Modal.getInstance(modalEl) || new bootstrap.Modal(modalEl);
-            modalInstance.hide();
-        }
+        settleDateModal.hide();
 
     } catch (error) {
         console.error("Settle error:", error);
@@ -1986,35 +2141,19 @@ document.getElementById('confirmSettleBtn').addEventListener('click', async () =
     } finally {
         confirmBtn.disabled = false;
         pendingSettleDocId = null;
+        pendingSettleMode = 'settle';
     }
 });
 
-// Handle Settle/Undo Toggle
-let pendingSettleDocId = null;
-const settleDateModal = new bootstrap.Modal(document.getElementById('settleDateModal'));
-
+// Handle Settle/Edit-Settle/Undo Toggle
 document.getElementById('dashboardView').addEventListener('click', async (e) => {
     const settleBtn = e.target.closest('.toggle-settle-btn');
     if (settleBtn) {
         const docId = settleBtn.dataset.id;
         const action = settleBtn.dataset.action;
 
-        if (action === 'settle') {
-            // Open modal to pick date instead of settling immediately
-            pendingSettleDocId = docId;
-            // Use local date string instead of strict UTC to prevent off-by-one errors in Taiwan timezone
-            const now = new Date();
-            const offset = now.getTimezoneOffset() * 60000;
-            const localDateStr = new Date(now.getTime() - offset).toISOString().split('T')[0];
-            document.getElementById('settleDateInput').value = localDateStr;
-
-            const record = currentRecords.find(r => r.id === docId);
-            const amountInput = document.getElementById('settleAmountInput');
-            if (amountInput && record) {
-                amountInput.value = (typeof record.settledAmount === 'number') ? record.settledAmount : (record.totalAmount || 0);
-            }
-
-            settleDateModal.show();
+        if (action === 'settle' || action === 'edit-settle') {
+            openSettleModal(docId, action);
         } else if (action === 'undo') {
             // Undo immediately
             const { db, doc, updateDoc } = window.firebaseData;
@@ -2355,7 +2494,7 @@ const renderCalendarList = () => {
 exportBtn.addEventListener('click', () => {
     if (!currentRecords || currentRecords.length === 0) return alert('沒有可匯出的紀錄。');
 
-    const headers = ['出差名稱', '地點', '拜訪單位', '帶隊官', '同行', '開始時間', '結束時間', '雜費', '交通方式', '駕駛', '里程數', '交通費', '發票總計', '總計金額', '狀態', '驗證裝備', '裝備備註'];
+    const headers = ['出差名稱', '地點', '拜訪單位', '帶隊官', '同行', '開始時間', '結束時間', '雜費', '交通方式', '駕駛', '里程數', '交通費', '發票總計', '應入帳金額', '實際入帳金額', '金額落差', '狀態', '入帳日期', '驗證裝備', '裝備備註'];
 
     const rows = currentRecords.map(r => {
         const typeMap = { 'car': '自行開車', 'motorcycle': '自行騎車', 'public': '大眾/其他' };
@@ -2369,13 +2508,23 @@ exportBtn.addEventListener('click', () => {
         }
 
         let equipmentNoteStr = r.equipmentNote || '';
+        const expectedAmt = getExpectedAmount(r);
+        const actualAmt = r.isSettled ? getActualSettledAmount(r) : '';
+        const diffAmt = r.isSettled ? getSettlementDiff(r) : '';
+        let settledDateStr = '';
+        if (r.isSettled && r.settledAt) {
+            const d = new Date(r.settledAt);
+            if (!isNaN(d.getTime())) {
+                settledDateStr = `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
+            }
+        }
 
         const row = [
             `"${(r.tripName || '').replace(/"/g, '""')}"`,
             `"${(r.location || '').replace(/"/g, '""')}"`,
             `"${(r.visitingUnit || '').replace(/"/g, '""')}"`,
             `"${(r.leader || '').replace(/"/g, '""')}"`,
-            `"${(r.companions || '').replace(/"/g, '""')}"`,
+            `"${(Array.isArray(r.companions) ? r.companions.join(', ') : (r.companions || '')).replace(/"/g, '""')}"`,
             r.startTime.replace('T', ' '),
             r.endTime.replace('T', ' '),
             r.allowance || 0,
@@ -2384,8 +2533,11 @@ exportBtn.addEventListener('click', () => {
             r.mileage !== null ? r.mileage : '',
             getCompleteTransportCost(r),
             receiptTotal,
-            r.totalAmount || 0,
+            expectedAmt,
+            actualAmt,
+            diffAmt,
             r.isSettled ? '已入帳' : '未入帳',
+            settledDateStr,
             `"${equipmentStr.replace(/"/g, '""')}"`,
             `"${equipmentNoteStr.replace(/"/g, '""')}"`
         ];
@@ -2688,10 +2840,24 @@ const renderAuditLogs = () => {
                 break;
             case 'settle':
                 actionStr = '標記為已入帳';
-                if (log.details && log.details.settledDate) {
-                    actionStr += ` (入帳日期為 ${log.details.settledDate})`;
+                if (log.details) {
+                    const parts = [];
+                    if (log.details.settledDate) parts.push(`入帳日期 ${log.details.settledDate}`);
+                    if (typeof log.details.settledAmount === 'number') parts.push(`實際入帳 $${log.details.settledAmount.toLocaleString()}`);
+                    if (parts.length > 0) actionStr += ` (${parts.join('，')})`;
                 }
                 iconHtml = '<i class="bi bi-check-circle-fill text-success"></i>';
+                colorClass = 'text-success';
+                break;
+            case 'update_settle':
+                actionStr = '修改實際入帳資訊';
+                if (log.details) {
+                    const parts = [];
+                    if (log.details.settledDate) parts.push(`入帳日期 ${log.details.settledDate}`);
+                    if (typeof log.details.settledAmount === 'number') parts.push(`實際入帳 $${log.details.settledAmount.toLocaleString()}`);
+                    if (parts.length > 0) actionStr += ` (${parts.join('，')})`;
+                }
+                iconHtml = '<i class="bi bi-cash-coin text-success"></i>';
                 colorClass = 'text-success';
                 break;
             case 'unsettle':
@@ -2736,16 +2902,18 @@ const renderAuditLogs = () => {
 };
 
 // --- Stats & Calculations Logic ---
+let currentStatsFilter = 'all';
+
 const calculateAndRenderStats = () => {
     if (!currentRecords) return;
 
     const startFilter = document.getElementById('statsStartDate').value;
     const endFilter = document.getElementById('statsEndDate').value;
 
-    let filteredRecords = currentRecords;
+    let filteredRecords = [...currentRecords];
 
     if (startFilter || endFilter) {
-        filteredRecords = currentRecords.filter(r => {
+        filteredRecords = filteredRecords.filter(r => {
             const tripDate = r.startTime.split('T')[0];
             let pass = true;
             if (startFilter && tripDate < startFilter) pass = false;
@@ -2754,6 +2922,9 @@ const calculateAndRenderStats = () => {
         });
     }
 
+    // Sort newest first by trip startTime
+    filteredRecords.sort((a, b) => new Date(b.startTime) - new Date(a.startTime));
+
     let totalDays = 0;
     let totalAllowance = 0;
     let totalAccommodation = 0;
@@ -2761,7 +2932,18 @@ const calculateAndRenderStats = () => {
     let totalOther = 0;
     let grandTotal = 0;
 
+    // Reconciliation counters (only settled records count toward discrepancy totals)
+    let settledCount = 0;
+    let settledExpectedTotal = 0;
+    let settledActualTotal = 0;
+    let discrepancyCount = 0;
+    let underpaidTotal = 0;
+    let overpaidTotal = 0;
+    let unsettledCount = 0;
+    let unsettledExpectedTotal = 0;
+
     let breakdownHtml = '';
+    let renderedBreakdownCount = 0;
 
     filteredRecords.forEach(record => {
         // Calculate Days
@@ -2802,7 +2984,7 @@ const calculateAndRenderStats = () => {
                 receiptBreakdownHtml += `
                     <div class="d-flex justify-content-between text-muted small ms-3 mb-1 border-start ps-2 border-primary">
                         <span><i class="bi bi-receipt me-1"></i>${escapeHtml(receipt.name)}</span>
-                        <span>$${price}</span>
+                        <span>$${price.toLocaleString()}</span>
                     </div>
                 `;
             });
@@ -2812,49 +2994,207 @@ const calculateAndRenderStats = () => {
         totalTransport += transport;
         totalOther += other;
 
-        const recordTotal = allowance + transport + accommodation + other;
-        grandTotal += recordTotal;
+        const expectedAmount = getExpectedAmount(record);
+        const actualAmount = getActualSettledAmount(record);
+        const diffAmount = getSettlementDiff(record);
+        grandTotal += expectedAmount;
+
+        if (record.isSettled) {
+            settledCount += 1;
+            settledExpectedTotal += expectedAmount;
+            settledActualTotal += actualAmount;
+            if (diffAmount !== 0) {
+                discrepancyCount += 1;
+                if (diffAmount < 0) underpaidTotal += diffAmount;
+                if (diffAmount > 0) overpaidTotal += diffAmount;
+            }
+        } else {
+            unsettledCount += 1;
+            unsettledExpectedTotal += expectedAmount;
+        }
+
+        // Apply breakdown list filter
+        if (currentStatsFilter === 'settled' && !record.isSettled) return;
+        if (currentStatsFilter === 'unsettled' && record.isSettled) return;
+        if (currentStatsFilter === 'discrepancy' && (!record.isSettled || diffAmount === 0)) return;
+
+        renderedBreakdownCount += 1;
+
+        // Status & discrepancy badge
+        let headerBadgeHtml = '';
+        if (record.isSettled) {
+            if (diffAmount < 0) {
+                headerBadgeHtml = `<span class="badge bg-danger rounded-pill">少入帳 ${formatSignedCurrency(diffAmount)}</span>`;
+            } else if (diffAmount > 0) {
+                headerBadgeHtml = `<span class="badge bg-success rounded-pill">多入帳 ${formatSignedCurrency(diffAmount)}</span>`;
+            } else {
+                headerBadgeHtml = `<span class="badge bg-success bg-opacity-75 rounded-pill">已入帳・相符</span>`;
+            }
+        } else {
+            headerBadgeHtml = `<span class="badge bg-secondary rounded-pill">未入帳</span>`;
+        }
+
+        let settledDateNote = '';
+        if (record.isSettled && record.settledAt) {
+            const d = new Date(record.settledAt);
+            if (!isNaN(d.getTime())) {
+                settledDateNote = ` · 入帳於 ${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
+            }
+        }
+
+        // Separated Expected / Actual / Discrepancy box
+        let reconcileBoxHtml = '';
+        if (record.isSettled) {
+            const diffClass = getDiffColorClass(diffAmount);
+            const diffText = diffAmount === 0 ? '$0（相符）' : formatSignedCurrency(diffAmount);
+            reconcileBoxHtml = `
+                <div class="reconcile-summary-box mt-2">
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span class="text-muted">應入帳（原紀錄）</span>
+                        <span class="fw-bold text-main-custom">$${expectedAmount.toLocaleString()}</span>
+                    </div>
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span class="text-muted">實際入帳</span>
+                        <span class="fw-bold text-success">$${actualAmount.toLocaleString()}</span>
+                    </div>
+                    <div class="d-flex justify-content-between small pt-1 mt-1 border-top" style="border-color: var(--border-color) !important;">
+                        <span class="fw-bold text-muted">單筆落差</span>
+                        <span class="fw-bold ${diffClass}">${diffText}</span>
+                    </div>
+                </div>
+                <div class="text-end mt-2">
+                    <button type="button" class="btn btn-sm btn-outline-success rounded-pill px-3 fw-bold toggle-settle-btn" data-id="${record.id}" data-action="edit-settle">
+                        <i class="bi bi-cash-coin me-1"></i>修改實際入帳
+                    </button>
+                </div>
+            `;
+        } else {
+            reconcileBoxHtml = `
+                <div class="reconcile-summary-box mt-2">
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span class="text-muted">應入帳（原紀錄）</span>
+                        <span class="fw-bold text-danger">$${expectedAmount.toLocaleString()}</span>
+                    </div>
+                    <div class="d-flex justify-content-between small mb-1">
+                        <span class="text-muted">實際入帳</span>
+                        <span class="text-muted">尚未入帳</span>
+                    </div>
+                    <div class="d-flex justify-content-between small pt-1 mt-1 border-top" style="border-color: var(--border-color) !important;">
+                        <span class="fw-bold text-muted">單筆落差</span>
+                        <span class="text-muted">--（尚未計入）</span>
+                    </div>
+                </div>
+                <div class="text-end mt-2">
+                    <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3 fw-bold toggle-settle-btn" data-id="${record.id}" data-action="settle">
+                        <i class="bi bi-check2-circle me-1"></i>標記為已入帳
+                    </button>
+                </div>
+            `;
+        }
 
         // Build Breakdown Card HTML
         breakdownHtml += `
             <div class="card bg-custom-card border-0 shadow-sm rounded-4 text-main-custom p-3">
-                <div class="d-flex justify-content-between align-items-start mb-2">
+                <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
                     <h6 class="fw-bold mb-0 text-primary">${escapeHtml(record.tripName)}</h6>
-                    <span class="badge bg-light text-dark border">${days} 天</span>
+                    <div class="d-flex align-items-center gap-1 flex-shrink-0">
+                        ${headerBadgeHtml}
+                        <span class="badge bg-light text-dark border">${days} 天</span>
+                    </div>
                 </div>
-                <div class="small text-muted mb-2"><i class="bi bi-clock me-1"></i>${record.startTime.split('T')[0]}</div>
+                <div class="small text-muted mb-2"><i class="bi bi-clock me-1"></i>${record.startTime.split('T')[0]}${settledDateNote}</div>
                 <div class="d-flex justify-content-between small mb-1">
-                    <span>雜費</span><span>$${allowance}</span>
-                </div>
-                <div class="d-flex justify-content-between small mb-1">
-                    <span>交通費(含油資)</span><span>$${transport}</span>
-                </div>
-                <div class="d-flex justify-content-between small mb-1">
-                    <span>住宿費</span><span>$${accommodation}</span>
+                    <span>雜費</span><span>$${allowance.toLocaleString()}</span>
                 </div>
                 <div class="d-flex justify-content-between small mb-1">
-                    <span>其他費用</span><span>$${other}</span>
+                    <span>交通費(含油資)</span><span>$${transport.toLocaleString()}</span>
+                </div>
+                <div class="d-flex justify-content-between small mb-1">
+                    <span>住宿費</span><span>$${accommodation.toLocaleString()}</span>
+                </div>
+                <div class="d-flex justify-content-between small mb-1">
+                    <span>其他費用</span><span>$${other.toLocaleString()}</span>
                 </div>
                 ${receiptBreakdownHtml}
-                <div class="d-flex justify-content-between align-items-center mt-2 pt-2 border-top" style="border-color: var(--border-color) !important;">
-                    <span class="fw-bold small text-main-custom">單趟總計</span>
-                    <span class="fw-bold text-danger">$${recordTotal}</span>
-                </div>
+                ${reconcileBoxHtml}
             </div>
         `;
     });
 
     if (filteredRecords.length === 0) {
         breakdownHtml = '<div class="text-center text-muted py-5">此區間沒有任何出差紀錄。</div>';
+    } else if (renderedBreakdownCount === 0) {
+        const emptyMsgMap = {
+            settled: '此區間沒有已入帳的紀錄。',
+            discrepancy: '此區間所有已入帳紀錄的金額皆與原紀錄相符，沒有落差！',
+            unsettled: '此區間沒有未入帳的紀錄。',
+            all: '此區間沒有任何出差紀錄。'
+        };
+        breakdownHtml = `<div class="text-center text-muted py-5">${emptyMsgMap[currentStatsFilter] || '沒有符合條件的紀錄。'}</div>`;
     }
 
-    // Update DOM
+    // Update Reconciliation Overview DOM
+    const totalDiff = settledActualTotal - settledExpectedTotal;
+    const settledCountLabelEl = document.getElementById('statSettledCountLabel');
+    const settledExpectedEl = document.getElementById('statSettledExpected');
+    const settledActualEl = document.getElementById('statSettledActual');
+    const totalDiffEl = document.getElementById('statTotalDiff');
+    const diffCardEl = document.getElementById('statDiffCard');
+    const diffDetailEl = document.getElementById('statDiffDetail');
+    const unsettledNoteEl = document.getElementById('statUnsettledNote');
+
+    if (settledCountLabelEl) settledCountLabelEl.textContent = `已入帳 ${settledCount} 筆`;
+    if (settledExpectedEl) settledExpectedEl.textContent = settledExpectedTotal.toLocaleString();
+    if (settledActualEl) settledActualEl.textContent = settledActualTotal.toLocaleString();
+    if (totalDiffEl) {
+        totalDiffEl.textContent = formatSignedCurrency(totalDiff);
+        totalDiffEl.style.color = totalDiff < 0 ? '#c92a2a' : (totalDiff > 0 ? '#2b8a3e' : '#212529');
+    }
+    if (diffCardEl) {
+        diffCardEl.classList.remove('diff-card-negative', 'diff-card-positive', 'diff-card-zero');
+        if (totalDiff < 0) diffCardEl.classList.add('diff-card-negative');
+        else if (totalDiff > 0) diffCardEl.classList.add('diff-card-positive');
+        else diffCardEl.classList.add('diff-card-zero');
+    }
+    if (diffDetailEl) {
+        if (settledCount === 0) {
+            diffDetailEl.textContent = '此區間尚無已入帳紀錄';
+        } else if (discrepancyCount === 0) {
+            diffDetailEl.textContent = `已入帳 ${settledCount} 筆，金額皆與原紀錄相符`;
+        } else {
+            const parts = [];
+            if (underpaidTotal < 0) parts.push(`少領 ${formatSignedCurrency(underpaidTotal)}`);
+            if (overpaidTotal > 0) parts.push(`多領 ${formatSignedCurrency(overpaidTotal)}`);
+            diffDetailEl.textContent = `有落差 ${discrepancyCount} 筆（${parts.join(' / ')}）`;
+        }
+    }
+    if (unsettledNoteEl) {
+        if (unsettledCount > 0) {
+            unsettledNoteEl.style.display = 'block';
+            unsettledNoteEl.innerHTML = `<i class="bi bi-hourglass-split me-1"></i>另有尚未入帳 ${unsettledCount} 筆（應入帳 $${unsettledExpectedTotal.toLocaleString()}，不計入落差）`;
+        } else {
+            unsettledNoteEl.style.display = 'none';
+            unsettledNoteEl.textContent = '';
+        }
+    }
+
+    // Update Filter Pill Counts
+    const countAllEl = document.getElementById('statsCountAll');
+    const countSettledEl = document.getElementById('statsCountSettled');
+    const countDiffEl = document.getElementById('statsCountDiff');
+    const countUnsettledEl = document.getElementById('statsCountUnsettled');
+    if (countAllEl) countAllEl.textContent = filteredRecords.length;
+    if (countSettledEl) countSettledEl.textContent = settledCount;
+    if (countDiffEl) countDiffEl.textContent = discrepancyCount;
+    if (countUnsettledEl) countUnsettledEl.textContent = unsettledCount;
+
+    // Update Category Overview DOM
     document.getElementById('statDays').textContent = `${totalDays} 天`;
-    document.getElementById('statAllowance').textContent = totalAllowance;
-    document.getElementById('statAccommodation').textContent = totalAccommodation;
-    document.getElementById('statTransport').textContent = totalTransport;
-    document.getElementById('statOther').textContent = totalOther;
-    document.getElementById('statTotal').textContent = grandTotal;
+    document.getElementById('statAllowance').textContent = totalAllowance.toLocaleString();
+    document.getElementById('statAccommodation').textContent = totalAccommodation.toLocaleString();
+    document.getElementById('statTransport').textContent = totalTransport.toLocaleString();
+    document.getElementById('statOther').textContent = totalOther.toLocaleString();
+    document.getElementById('statTotal').textContent = grandTotal.toLocaleString();
 
     document.getElementById('statsBreakdownContainer').innerHTML = breakdownHtml;
 };
@@ -2864,8 +3204,25 @@ document.getElementById('filterStatsBtn').addEventListener('click', calculateAnd
 document.getElementById('resetStatsFilterBtn').addEventListener('click', () => {
     document.getElementById('statsStartDate').value = '';
     document.getElementById('statsEndDate').value = '';
+    currentStatsFilter = 'all';
+    document.querySelectorAll('#statsFilterBar .stats-filter-pill').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.statsFilter === 'all');
+    });
     calculateAndRenderStats();
 });
+
+const statsFilterBarEl = document.getElementById('statsFilterBar');
+if (statsFilterBarEl) {
+    statsFilterBarEl.addEventListener('click', (e) => {
+        const pill = e.target.closest('.stats-filter-pill');
+        if (!pill) return;
+        currentStatsFilter = pill.dataset.statsFilter || 'all';
+        statsFilterBarEl.querySelectorAll('.stats-filter-pill').forEach(btn => {
+            btn.classList.toggle('active', btn === pill);
+        });
+        calculateAndRenderStats();
+    });
+}
 
 
 // --- Search and Filter Logic for List View ---
@@ -2890,6 +3247,7 @@ const renderFilteredRecordsList = () => {
         // Status Filter
         if (statusFilter === 'settled' && !r.isSettled) return false;
         if (statusFilter === 'unsettled' && r.isSettled) return false;
+        if (statusFilter === 'discrepancy' && (!r.isSettled || getSettlementDiff(r) === 0)) return false;
 
         // Keyword Filter
         if (keyword) {
