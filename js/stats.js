@@ -299,7 +299,79 @@ export const calculateAndRenderStats = () => {
     document.getElementById('statsBreakdownContainer').innerHTML = breakdownHtml;
 };
 
+function formatYmdLocal(dateObj) {
+    const y = dateObj.getFullYear();
+    const m = String(dateObj.getMonth() + 1).padStart(2, '0');
+    const d = String(dateObj.getDate()).padStart(2, '0');
+    return `${y}-${m}-${d}`;
+}
+
+function getQuickRangeDates(rangeKey) {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = now.getMonth();
+
+    switch (rangeKey) {
+        case 'this-month':
+            return {
+                start: formatYmdLocal(new Date(year, month, 1)),
+                end: formatYmdLocal(new Date(year, month + 1, 0))
+            };
+        case 'last-month':
+            return {
+                start: formatYmdLocal(new Date(year, month - 1, 1)),
+                end: formatYmdLocal(new Date(year, month, 0))
+            };
+        case 'this-quarter': {
+            const qStartMonth = Math.floor(month / 3) * 3;
+            return {
+                start: formatYmdLocal(new Date(year, qStartMonth, 1)),
+                end: formatYmdLocal(new Date(year, qStartMonth + 3, 0))
+            };
+        }
+        case 'this-year':
+            return {
+                start: formatYmdLocal(new Date(year, 0, 1)),
+                end: formatYmdLocal(new Date(year, 11, 31))
+            };
+        case 'all':
+        default:
+            return { start: '', end: '' };
+    }
+}
+
+function setActiveQuickRangePill(rangeKey) {
+    document.querySelectorAll('#statsQuickRangeBar .stats-filter-pill').forEach(btn => {
+        btn.classList.toggle('active', rangeKey !== null && btn.dataset.range === rangeKey);
+    });
+}
+
 export function initStats() {
+    const startInput = document.getElementById('statsStartDate');
+    const endInput = document.getElementById('statsEndDate');
+
+    const quickRangeBar = document.getElementById('statsQuickRangeBar');
+    if (quickRangeBar) {
+        quickRangeBar.addEventListener('click', (e) => {
+            const pill = e.target.closest('.stats-filter-pill');
+            if (!pill) return;
+            const rangeKey = pill.dataset.range || 'all';
+            const { start, end } = getQuickRangeDates(rangeKey);
+            if (startInput) startInput.value = start;
+            if (endInput) endInput.value = end;
+            setActiveQuickRangePill(rangeKey);
+            calculateAndRenderStats();
+        });
+    }
+
+    const handleManualDateChange = () => {
+        const hasAny = (startInput && startInput.value) || (endInput && endInput.value);
+        setActiveQuickRangePill(hasAny ? null : 'all');
+        calculateAndRenderStats();
+    };
+    if (startInput) startInput.addEventListener('change', handleManualDateChange);
+    if (endInput) endInput.addEventListener('change', handleManualDateChange);
+
     const filterBtn = document.getElementById('filterStatsBtn');
     if (filterBtn) {
         filterBtn.addEventListener('click', calculateAndRenderStats);
@@ -308,8 +380,9 @@ export function initStats() {
     const resetBtn = document.getElementById('resetStatsFilterBtn');
     if (resetBtn) {
         resetBtn.addEventListener('click', () => {
-            document.getElementById('statsStartDate').value = '';
-            document.getElementById('statsEndDate').value = '';
+            if (startInput) startInput.value = '';
+            if (endInput) endInput.value = '';
+            setActiveQuickRangePill('all');
             currentStatsFilter = 'all';
             document.querySelectorAll('#statsFilterBar .stats-filter-pill').forEach(btn => {
                 btn.classList.toggle('active', btn.dataset.statsFilter === 'all');

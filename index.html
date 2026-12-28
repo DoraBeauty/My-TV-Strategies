@@ -15,7 +15,7 @@
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.11.1/font/bootstrap-icons.css">
 
     <!-- Custom Styles -->
-    <link rel="stylesheet" href="./styles.css?v=20261228-3">
+    <link rel="stylesheet" href="./styles.css?v=20261228-4">
 </head>
 <body>
 
@@ -192,6 +192,13 @@
 
             <!-- Date Filter -->
             <div class="card record-card bg-custom-card text-main-custom p-3 mb-4">
+                <div id="statsQuickRangeBar" class="d-flex gap-1 flex-wrap mb-3">
+                    <button type="button" class="stats-filter-pill active" data-range="all">全部</button>
+                    <button type="button" class="stats-filter-pill" data-range="this-month">本月</button>
+                    <button type="button" class="stats-filter-pill" data-range="last-month">上月</button>
+                    <button type="button" class="stats-filter-pill" data-range="this-quarter">本季</button>
+                    <button type="button" class="stats-filter-pill" data-range="this-year">今年</button>
+                </div>
                 <div class="row g-2 align-items-end">
                     <div class="col-5">
                         <label class="form-label small text-muted mb-1">開始日期</label>
@@ -692,9 +699,13 @@
                         <div class="ios-input-label">基本資訊</div>
                         <div class="ios-input-group">
                             <input type="text" class="ios-input mb-2" id="tripName" required placeholder="出差名稱 (例如：五戰區重砲射擊)">
-                            <input type="text" class="ios-input mb-2" id="location" required placeholder="出差地點 (例如：台中市)">
-                            <input type="text" class="ios-input" id="visitingUnit" placeholder="拜訪單位 (選填)">
+                            <input type="text" class="ios-input mb-2" id="location" list="locationSuggestions" autocomplete="off" required placeholder="出差地點 (可選陣地圖資或歷史紀錄)">
+                            <input type="text" class="ios-input" id="visitingUnit" list="visitingUnitSuggestions" autocomplete="off" placeholder="拜訪單位 (選填，會帶出歷史紀錄)">
                         </div>
+                        <datalist id="locationSuggestions"></datalist>
+                        <datalist id="visitingUnitSuggestions"></datalist>
+                        <datalist id="leaderSuggestions"></datalist>
+                        <datalist id="companionSuggestions"></datalist>
 
                         <!-- Equipment Section -->
                         <div class="ios-input-label">驗證裝備 (選填)</div>
@@ -740,7 +751,7 @@
                         <div class="ios-input-label">同行與交通</div>
                         <div class="ios-input-group">
 
-                            <input type="text" class="ios-input mb-2" id="leader" placeholder="帶隊官 (選填)">
+                            <input type="text" class="ios-input mb-2" id="leader" list="leaderSuggestions" autocomplete="off" placeholder="帶隊官 (選填，會帶出歷史紀錄)">
 
                             <!-- Multi-input for Companions -->
                             <div class="bg-custom-card border rounded-4 p-3 mb-1 shadow-sm">
@@ -1080,7 +1091,7 @@
     <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/js/bootstrap.bundle.min.js"></script>
 
     <!-- Custom Logic -->
-    <script type="module" src="./app.js?v=20261228-3"></script>
+    <script type="module" src="./app.js?v=20261228-4"></script>
 
 </body>
 </html>
