@@ -1,106 +1,37 @@
-import { initializeApp } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-app.js";
 import {
-    getAuth, signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut
+    signInWithPopup, GoogleAuthProvider, onAuthStateChanged, signOut
 } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-auth.js";
 import {
-    getFirestore, collection, addDoc, query, where, orderBy, onSnapshot, doc, updateDoc, deleteDoc, serverTimestamp, getDocs, setDoc, getDoc
+    collection, addDoc, query, where, orderBy, onSnapshot, doc, updateDoc, deleteDoc, serverTimestamp, getDocs, setDoc, getDoc
 } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-firestore.js";
 import {
-    getStorage, ref, uploadBytes, getDownloadURL, deleteObject
+    ref, uploadBytes, getDownloadURL, deleteObject
 } from "https://www.gstatic.com/firebasejs/10.8.1/firebase-storage.js";
 
-
-const firebaseConfig = {
-  apiKey: "AIzaSyB-H_WrTxjXkb1eVTDK-Xa9Bo-JXYl6KSc",
-  authDomain: "business-trip-f7328.firebaseapp.com",
-  projectId: "business-trip-f7328",
-  storageBucket: "business-trip-f7328.firebasestorage.app",
-  messagingSenderId: "898958315644",
-  appId: "1:898958315644:web:f3b2f8a01661458029b9f9"
-};
-
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
-const db = getFirestore(app);
-const storage = getStorage(app);
-
-let currentUser = null;
-
-let userSettings = {
-    hsrKm: 20,
-    busKm: 10,
-    pricePerKm: 3,
-    equipmentCatalog: [],
-    defaultDailyAllowance: 400
-};
-
-// Helper to get complete transport cost for display/stats
-function getCompleteTransportCost(record) {
-    let cost = parseFloat(record.transportCost) || 0;
-    if (record.transportCostIncludesTickets) {
-        return cost;
-    }
-    // Backward compatibility for old records
-    if (record.tickets) {
-        if (record.tickets.hsr) {
-            cost += parseFloat(record.tickets.hsr.go?.amount) || 0;
-            cost += parseFloat(record.tickets.hsr.return?.amount) || 0;
-        }
-        if (record.tickets.bus) {
-            cost += parseFloat(record.tickets.bus.go?.amount) || 0;
-            cost += parseFloat(record.tickets.bus.return?.amount) || 0;
-        }
-    }
-    return cost;
-}
-
-// Helpers for settlement reconciliation (expected vs actual deposited amount)
-function getExpectedAmount(record) {
-    if (typeof record.totalAmount === 'number' && !isNaN(record.totalAmount)) {
-        return record.totalAmount;
-    }
-    let receiptSum = 0;
-    if (record.receipts) {
-        record.receipts.forEach(x => { receiptSum += parseFloat(x.price) || 0; });
-    }
-    return (parseFloat(record.allowance) || 0) + getCompleteTransportCost(record) + receiptSum;
-}
-
-function getActualSettledAmount(record) {
-    if (!record.isSettled) return null;
-    if (typeof record.settledAmount === 'number' && !isNaN(record.settledAmount)) {
-        return record.settledAmount;
-    }
-    // Backward compatibility: older settled records without settledAmount are treated as matching expected
-    return getExpectedAmount(record);
-}
-
-function getSettlementDiff(record) {
-    if (!record.isSettled) return null;
-    return getActualSettledAmount(record) - getExpectedAmount(record);
-}
-
-function formatSignedCurrency(amount) {
-    const absFormatted = Math.abs(amount).toLocaleString();
-    if (amount > 0) return `+$${absFormatted}`;
-    if (amount < 0) return `-$${absFormatted}`;
-    return '$0';
-}
-
-function getDiffColorClass(diff) {
-    if (diff < 0) return 'diff-negative';
-    if (diff > 0) return 'diff-positive';
-    return 'diff-zero';
-}
-
-function formatDateInputLocal(dateVal) {
-    const d = dateVal ? new Date(dateVal) : new Date();
-    const target = isNaN(d.getTime()) ? new Date() : d;
-    const yyyy = target.getFullYear();
-    const mm = String(target.getMonth() + 1).padStart(2, '0');
-    const dd = String(target.getDate()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
-}
+import { appState, auth, db, storage } from './js/state.js';
+import {
+    escapeHtml,
+    withTimeout,
+    getCompleteTransportCost,
+    getExpectedAmount,
+    getActualSettledAmount,
+    getSettlementDiff,
+    formatSignedCurrency,
+    getDiffColorClass,
+    formatDateInputLocal
+} from './js/utils.js';
+import { showToast } from './js/toast.js';
+import { initCsvExport } from './js/export.js';
+import { logAction, fetchAndRenderAuditLogs } from './js/audit.js';
+import { calculateAndRenderStats, initStats } from './js/stats.js';
+import { initCalendar, renderCustomCalendar } from './js/calendar.js';
+import { initLocations, loadLocations } from './js/locations.js';
+import {
+    initEquipmentModule,
+    initEquipmentUI,
+    updateEquipmentSummaryUI
+} from './js/equipment.js';
+import { initSettings, loadSettings } from './js/settings.js';
 
 // UI Elements
 const appLoading = document.getElementById('appLoading');
@@ -143,6 +74,7 @@ themeToggleBtn.addEventListener('click', () => {
 // View Toggle Elements
 const btnList = document.getElementById('btnList');
 const btnCalendar = document.getElementById('btnCalendar');
+const btnMap = document.getElementById('btnMap');
 const btnAuditLog = document.getElementById('btnAuditLog');
 
 const listControlsWrapper = document.getElementById('listControlsWrapper');
@@ -171,15 +103,6 @@ function updateSegmentSlider() {
 // Run initially
 updateSegmentSlider();
 
-
-// Helper: Promise Timeout
-const withTimeout = (promise, ms, errorMessage = '操作逾時，請檢查網路狀態') => {
-    return Promise.race([
-        promise,
-        new Promise((_, reject) => setTimeout(() => reject(new Error(errorMessage)), ms))
-    ]);
-};
-
 // Form Elements
 const form = document.getElementById('recordForm');
 const recordIdInput = document.getElementById('recordId');
@@ -187,404 +110,7 @@ const modalTitle = document.getElementById('modalTitle');
 const saveRecordBtn = document.getElementById('saveRecordBtn');
 const saveSpinner = document.getElementById('saveSpinner');
 
-// New Equipment Variables
-const equipmentSummary = document.getElementById('equipmentSummary');
-const equipmentNotePreview = document.getElementById('equipmentNotePreview');
-const modalEquipmentContent = document.getElementById('equipmentModalContent');
-const modalEquipmentTotalQty = document.getElementById('modalEquipmentTotalQty');
-const modalEquipmentNote = document.getElementById('modalEquipmentNote');
-const confirmEquipmentBtn = document.getElementById('confirmEquipmentBtn');
-const equipmentModalEl = document.getElementById('equipmentModal');
-let equipmentModalInstance = null;
-
-// Equipment State (In-Memory for Form)
-let currentEquipmentList = [];
-let currentEquipmentTotalQty = 0;
-let currentEquipmentNote = '';
-let currentDailyRate = 400; // Track daily rate for the active form
-
-
-function saveEquipmentSettings() {
-    const current = window.firebaseData ? window.firebaseData.currentUser : (typeof currentUser !== 'undefined' ? currentUser : null);
-    const storageKey = (current && current.isGuest) ? 'userSettings_guest' : (current ? 'userSettings_' + current.uid : null);
-    if (storageKey) {
-        localStorage.setItem(storageKey, JSON.stringify(userSettings));
-    }
-    if (current && !current.isGuest) {
-        const { db, doc, setDoc } = window.firebaseData;
-        setDoc(doc(db, "userSettings", current.uid), userSettings, { merge: true })
-            .catch(error => console.error("Error syncing equipment settings to Firestore:", error));
-    }
-    initEquipmentUI();
-}
-
-function renderEquipmentSettings() {
-    const container = document.getElementById('equipmentSettingsContent');
-    if (!container) return;
-    container.innerHTML = '';
-
-    if (!userSettings.equipmentCatalog) {
-        userSettings.equipmentCatalog = [];
-    }
-
-    userSettings.equipmentCatalog.forEach((group, groupIndex) => {
-        const groupDiv = document.createElement('div');
-        groupDiv.className = 'mb-4';
-
-        const headerDiv = document.createElement('div');
-        headerDiv.className = 'd-flex justify-content-between align-items-center mb-2 border-bottom pb-1';
-        headerDiv.style.borderColor = 'var(--border-color) !important';
-
-        const titleEl = document.createElement('h6');
-        titleEl.className = 'fw-bold text-primary mb-0';
-        titleEl.textContent = group.name;
-
-        const groupActions = document.createElement('div');
-
-        const addBtn = document.createElement('button');
-        addBtn.className = 'btn btn-link text-primary p-0 me-3 text-decoration-none';
-        addBtn.innerHTML = '<i class="bi bi-plus"></i> 新增裝備';
-        addBtn.onclick = () => {
-            const newName = prompt(`在「${group.name}」中新增裝備名稱：`);
-            if (!newName) return;
-            const trimmedName = newName.trim();
-            if (!trimmedName) {
-                alert('裝備名稱不能為空。');
-                return;
-            }
-            if (group.items.some(item => item.name === trimmedName)) {
-                alert('該裝備名稱已存在於此群組中。');
-                return;
-            }
-            group.items.push({
-                id: 'eq_' + Date.now() + '_' + Math.floor(Math.random()*1000),
-                name: trimmedName
-            });
-            saveEquipmentSettings();
-            renderEquipmentSettings();
-        };
-
-        const renameGroupBtn = document.createElement('button');
-        renameGroupBtn.className = 'btn btn-link text-secondary p-0 me-3 text-decoration-none';
-        renameGroupBtn.innerHTML = '<i class="bi bi-pencil"></i>';
-        renameGroupBtn.onclick = () => {
-            const newName = prompt('請輸入新的群組名稱：', group.name);
-            if (!newName) return;
-            const trimmedName = newName.trim();
-            if (!trimmedName) {
-                alert('群組名稱不能為空。');
-                return;
-            }
-            if (userSettings.equipmentCatalog.some((g, i) => i !== groupIndex && g.name === trimmedName)) {
-                alert('該群組名稱已存在。');
-                return;
-            }
-            group.name = trimmedName;
-            saveEquipmentSettings();
-            renderEquipmentSettings();
-        };
-
-        const delGroupBtn = document.createElement('button');
-        delGroupBtn.className = 'btn btn-link text-danger p-0 text-decoration-none';
-        delGroupBtn.innerHTML = '<i class="bi bi-trash"></i>';
-        delGroupBtn.onclick = () => {
-            if (confirm(`確定要刪除群組「${group.name}」及其中所有裝備嗎？`)) {
-                userSettings.equipmentCatalog.splice(groupIndex, 1);
-                saveEquipmentSettings();
-                renderEquipmentSettings();
-            }
-        };
-
-        groupActions.appendChild(addBtn);
-        groupActions.appendChild(renameGroupBtn);
-        groupActions.appendChild(delGroupBtn);
-
-        headerDiv.appendChild(titleEl);
-        headerDiv.appendChild(groupActions);
-        groupDiv.appendChild(headerDiv);
-
-        const listContainer = document.createElement('div');
-        listContainer.className = 'd-flex flex-column gap-2';
-
-        group.items.forEach((item, itemIndex) => {
-            const itemRow = document.createElement('div');
-            itemRow.className = 'd-flex justify-content-between align-items-center bg-custom-light rounded-3 px-3 py-2';
-
-            const itemNameEl = document.createElement('span');
-            itemNameEl.className = 'fw-bold text-main-custom';
-            itemNameEl.textContent = item.name;
-
-            const itemActions = document.createElement('div');
-
-            const renameItemBtn = document.createElement('button');
-            renameItemBtn.className = 'btn btn-link text-secondary p-0 me-3 text-decoration-none';
-            renameItemBtn.innerHTML = '<i class="bi bi-pencil"></i>';
-            renameItemBtn.onclick = () => {
-                const newName = prompt('請輸入新的裝備名稱：', item.name);
-                if (!newName) return;
-                const trimmedName = newName.trim();
-                if (!trimmedName) {
-                    alert('裝備名稱不能為空。');
-                    return;
-                }
-                if (group.items.some((i, idx) => idx !== itemIndex && i.name === trimmedName)) {
-                    alert('該裝備名稱已存在於此群組中。');
-                    return;
-                }
-                item.name = trimmedName;
-                saveEquipmentSettings();
-                renderEquipmentSettings();
-            };
-
-            const delItemBtn = document.createElement('button');
-            delItemBtn.className = 'btn btn-link text-danger p-0 text-decoration-none';
-            delItemBtn.innerHTML = '<i class="bi bi-trash"></i>';
-            delItemBtn.onclick = () => {
-                if (confirm(`確定要刪除裝備「${item.name}」嗎？`)) {
-                    group.items.splice(itemIndex, 1);
-                    saveEquipmentSettings();
-                    renderEquipmentSettings();
-                }
-            };
-
-            itemActions.appendChild(renameItemBtn);
-            itemActions.appendChild(delItemBtn);
-
-            itemRow.appendChild(itemNameEl);
-            itemRow.appendChild(itemActions);
-            listContainer.appendChild(itemRow);
-        });
-
-        if (group.items.length === 0) {
-            const emptyText = document.createElement('div');
-            emptyText.className = 'text-muted small px-2';
-            emptyText.textContent = '尚無裝備';
-            listContainer.appendChild(emptyText);
-        }
-
-        groupDiv.appendChild(listContainer);
-        container.appendChild(groupDiv);
-    });
-
-    if (userSettings.equipmentCatalog.length === 0) {
-        container.innerHTML = '<div class="text-center text-muted my-4">尚無任何裝備群組，請點擊右上方「新增群組」</div>';
-    }
-}
-
-const btnAddEquipmentGroup = document.getElementById('btnAddEquipmentGroup');
-if (btnAddEquipmentGroup) {
-    btnAddEquipmentGroup.addEventListener('click', () => {
-        const newName = prompt('請輸入新群組名稱：');
-        if (!newName) return;
-        const trimmedName = newName.trim();
-        if (!trimmedName) {
-            alert('群組名稱不能為空。');
-            return;
-        }
-        if (!userSettings.equipmentCatalog) {
-            userSettings.equipmentCatalog = [];
-        }
-        if (userSettings.equipmentCatalog.some(g => g.name === trimmedName)) {
-            alert('該群組名稱已存在。');
-            return;
-        }
-        userSettings.equipmentCatalog.push({
-            id: 'group_' + Date.now() + '_' + Math.floor(Math.random()*1000),
-            name: trimmedName,
-            items: []
-        });
-        saveEquipmentSettings();
-        renderEquipmentSettings();
-    });
-}
-
-function initEquipmentUI() {
-    if (!modalEquipmentContent) return;
-    if (!equipmentModalInstance && equipmentModalEl) {
-        equipmentModalInstance = bootstrap.Modal.getInstance(equipmentModalEl) || new bootstrap.Modal(equipmentModalEl);
-    }
-    modalEquipmentContent.innerHTML = '';
-
-    const catalog = userSettings.equipmentCatalog || [];
-    const knownEquipmentNames = new Set();
-
-    if (catalog.length === 0) {
-        modalEquipmentContent.innerHTML = '<div class="text-center text-muted my-4">尚未設定裝備，請至右上角『驗證裝備設定』新增</div>';
-    }
-
-    catalog.forEach(group => {
-        const catContainer = document.createElement('div');
-        catContainer.className = 'mb-4';
-
-        const catTitle = document.createElement('h6');
-        catTitle.className = 'fw-bold text-primary mb-2 border-bottom pb-1';
-        catTitle.style.borderColor = 'var(--border-color) !important';
-        catTitle.textContent = group.name;
-        catContainer.appendChild(catTitle);
-
-        const listContainer = document.createElement('div');
-        listContainer.className = 'd-flex flex-column gap-2';
-
-        group.items.forEach(item => {
-            knownEquipmentNames.add(item.name);
-            const row = document.createElement('div');
-            row.className = 'd-flex justify-content-between align-items-center bg-custom-light rounded-3 px-3 py-2';
-
-            const label = document.createElement('span');
-            label.className = 'fw-bold text-main-custom small';
-            label.textContent = item.name;
-
-            const input = document.createElement('input');
-            input.type = 'number';
-            input.className = 'ios-input equipment-modal-qty-input border-0 bg-transparent text-end p-0 fw-bold w-25';
-            input.value = '';
-            input.min = '0';
-            input.step = '1';
-            input.placeholder = '0';
-            input.dataset.name = item.name;
-
-            input.addEventListener('input', calculateModalEquipmentTotal);
-
-            row.appendChild(label);
-            row.appendChild(input);
-            listContainer.appendChild(row);
-        });
-
-        if (group.items.length === 0) {
-            const emptyText = document.createElement('div');
-            emptyText.className = 'text-muted small px-2';
-            emptyText.textContent = '無裝備';
-            listContainer.appendChild(emptyText);
-        }
-
-        catContainer.appendChild(listContainer);
-        modalEquipmentContent.appendChild(catContainer);
-    });
-
-    // Handle removed items from old records
-    const removedItems = currentEquipmentList.filter(eq => !knownEquipmentNames.has(eq.name) && eq.qty > 0);
-
-    if (removedItems.length > 0) {
-        const catContainer = document.createElement('div');
-        catContainer.className = 'mb-4';
-
-        const catTitle = document.createElement('h6');
-        catTitle.className = 'fw-bold text-danger mb-2 border-bottom pb-1';
-        catTitle.style.borderColor = 'var(--border-color) !important';
-        catTitle.textContent = '其他／已移除裝備';
-        catContainer.appendChild(catTitle);
-
-        const listContainer = document.createElement('div');
-        listContainer.className = 'd-flex flex-column gap-2';
-
-        removedItems.forEach(eq => {
-            const row = document.createElement('div');
-            row.className = 'd-flex justify-content-between align-items-center bg-custom-light rounded-3 px-3 py-2 opacity-75';
-
-            const label = document.createElement('span');
-            label.className = 'fw-bold text-danger small';
-            label.textContent = eq.name;
-
-            const input = document.createElement('input');
-            input.type = 'number';
-            input.className = 'ios-input equipment-modal-qty-input border-0 bg-transparent text-end p-0 fw-bold w-25 text-danger';
-            input.value = eq.qty;
-            input.min = '0';
-            input.step = '1';
-            input.placeholder = '0';
-            input.dataset.name = eq.name;
-
-            input.addEventListener('input', calculateModalEquipmentTotal);
-
-            row.appendChild(label);
-            row.appendChild(input);
-            listContainer.appendChild(row);
-        });
-
-        catContainer.appendChild(listContainer);
-        modalEquipmentContent.appendChild(catContainer);
-    }
-}
-
-function calculateModalEquipmentTotal() {
-    if (!modalEquipmentContent) return;
-    let total = 0;
-    const inputs = modalEquipmentContent.querySelectorAll('.equipment-modal-qty-input');
-    inputs.forEach(input => {
-        const val = parseInt(input.value) || 0;
-        if (val > 0) total += val;
-    });
-    modalEquipmentTotalQty.textContent = total;
-}
-
-function updateEquipmentSummaryUI() {
-    if (currentEquipmentTotalQty === 0) {
-        equipmentSummary.textContent = '未選擇';
-        equipmentNotePreview.style.display = 'none';
-    } else {
-        const displayList = currentEquipmentList.slice(0, 3).map(eq => `${eq.name}×${eq.qty}`);
-        let summaryText = displayList.join('、');
-        if (currentEquipmentList.length > 3) {
-            summaryText += '...';
-        }
-        summaryText += `（共 ${currentEquipmentTotalQty} 門）`;
-        equipmentSummary.textContent = summaryText;
-
-        if (currentEquipmentNote) {
-            equipmentNotePreview.textContent = currentEquipmentNote;
-            equipmentNotePreview.style.display = 'block';
-        } else {
-            equipmentNotePreview.style.display = 'none';
-        }
-    }
-}
-
-// When confirm button is clicked in modal
-if (confirmEquipmentBtn) {
-    confirmEquipmentBtn.addEventListener('click', () => {
-        currentEquipmentList = [];
-        currentEquipmentTotalQty = 0;
-
-        const inputs = modalEquipmentContent.querySelectorAll('.equipment-modal-qty-input');
-        inputs.forEach(input => {
-            const qty = parseInt(input.value) || 0;
-            if (qty > 0) {
-                currentEquipmentList.push({ name: input.dataset.name, qty: qty });
-                currentEquipmentTotalQty += qty;
-            }
-        });
-
-        currentEquipmentNote = modalEquipmentNote.value.trim();
-        updateEquipmentSummaryUI();
-        const equipmentModalEl = document.getElementById('equipmentModal');
-        const equipmentModal = bootstrap.Modal.getInstance(equipmentModalEl) || new bootstrap.Modal(equipmentModalEl);
-        equipmentModal.hide();
-    });
-}
-
-// When modal is opened, restore values from current state
-if (equipmentModalEl) {
-    document.getElementById('openEquipmentModalBtn').addEventListener('click', () => {
-        const equipmentModal = bootstrap.Modal.getInstance(equipmentModalEl) || new bootstrap.Modal(equipmentModalEl);
-        equipmentModal.show();
-    });
-
-    equipmentModalEl.addEventListener('show.bs.modal', () => {
-        const inputs = modalEquipmentContent.querySelectorAll('.equipment-modal-qty-input');
-        inputs.forEach(input => input.value = '');
-
-        currentEquipmentList.forEach(eq => {
-            const input = modalEquipmentContent.querySelector(`.equipment-modal-qty-input[data-name="${eq.name}"]`);
-            if (input) input.value = eq.qty;
-        });
-
-        modalEquipmentNote.value = currentEquipmentNote;
-        calculateModalEquipmentTotal();
-    });
-}
-
-
-initEquipmentUI();
+initEquipmentModule();
 
 const startTimeInput = document.getElementById('startTime');
 const endTimeInput = document.getElementById('endTime');
@@ -625,7 +151,6 @@ const totalAmountInput = document.getElementById('totalAmount');
 const totalAmountDisplay = document.getElementById('totalAmountDisplay');
 
 let dynamicReceiptCount = 0;
-let currentRecords = [];
 
 // --- Auth & Setup ---
 
@@ -634,12 +159,12 @@ const handleLogin = async () => {
         const provider = new GoogleAuthProvider();
         await signInWithPopup(auth, provider);
     } catch (error) {
-        alert("登入失敗：" + error.message);
+        showToast('登入失敗：' + error.message, 'danger');
     }
 };
 
 const handleLogout = async () => {
-    if (currentUser && currentUser.isGuest) {
+    if (appState.currentUser && appState.currentUser.isGuest) {
         window.location.reload();
         return;
     }
@@ -656,7 +181,7 @@ const guestModeAlert = document.getElementById('guestModeAlert');
 const startGuestMode = () => {
     if (guestModeAlert) guestModeAlert.style.display = 'block';
 
-    currentUser = { uid: 'guest_user', isGuest: true };
+    appState.currentUser = { uid: 'guest_user', isGuest: true };
 
     if (appLoading) appLoading.style.display = 'none';
     loginView.style.display = 'none';
@@ -683,7 +208,7 @@ const startGuestMode = () => {
     };
 
     window.firebaseData = {
-        currentUser,
+        currentUser: appState.currentUser,
         db: 'mock_db', storage: 'mock_storage',
         collection: (db, path) => path,
         addDoc: async (colPath, data) => {
@@ -754,11 +279,11 @@ if (guestLoginBtn) guestLoginBtn.addEventListener('click', startGuestMode);
 logoutBtn.addEventListener('click', handleLogout);
 
 onAuthStateChanged(auth, (user) => {
-    if (currentUser && currentUser.isGuest) return;
+    if (appState.currentUser && appState.currentUser.isGuest) return;
 
     if (appLoading) appLoading.style.display = 'none';
     if (user) {
-        currentUser = user;
+        appState.currentUser = user;
         loginView.style.display = 'none';
         dashboardView.style.display = 'block';
 
@@ -773,12 +298,12 @@ onAuthStateChanged(auth, (user) => {
         unsettledBadgeBtn.style.display = 'inline-block';
 
         window.firebaseData = {
-            db, storage, collection, addDoc, query, where, orderBy, onSnapshot, doc, updateDoc, deleteDoc, serverTimestamp, ref, uploadBytes, getDownloadURL, getDocs, deleteObject, setDoc, getDoc, currentUser
+            db, storage, collection, addDoc, query, where, orderBy, onSnapshot, doc, updateDoc, deleteDoc, serverTimestamp, ref, uploadBytes, getDownloadURL, getDocs, deleteObject, setDoc, getDoc, currentUser: appState.currentUser
         };
 
         window.dispatchEvent(new Event('authReady'));
     } else {
-        currentUser = null;
+        appState.currentUser = null;
         loginView.style.display = 'block';
         dashboardView.style.display = 'none';
 
@@ -897,76 +422,6 @@ if (backFromAuditBtn) {
     backFromAuditBtn.addEventListener('click', restoreMainViews);
 }
 
-
-// Renders the continuous capsule backgrounds behind the dates.
-function updateCalendarRecords(date) {
-    if (!currentRecords) return;
-
-    const allDayWrappers = document.querySelectorAll('.calendar-day-wrapper');
-    if (allDayWrappers.length === 0) return;
-
-    // First, clear old highlights if any
-    document.querySelectorAll('.trip-highlight').forEach(el => el.remove());
-
-    // Generate date map from wrappers
-    const cellMap = {};
-    allDayWrappers.forEach(wrapper => {
-        if (wrapper.dataset.date) {
-            cellMap[wrapper.dataset.date] = wrapper;
-        }
-    });
-
-    currentRecords.forEach(record => {
-        if (!record.startTime || !record.endTime) return;
-
-        // Convert to YYYY-MM-DD
-        const startStr = record.startTime.split('T')[0];
-        const endStr = record.endTime.split('T')[0];
-
-        const startDate = new Date(startStr);
-        const endDate = new Date(endStr);
-
-        // Make sure it doesn't cross if it's identical
-        const isSingleDay = startStr === endStr;
-
-        // Iterate through all days in this trip's range
-        for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
-            const y = d.getFullYear();
-            const m = String(d.getMonth() + 1).padStart(2, '0');
-            const day = String(d.getDate()).padStart(2, '0');
-            const dateKey = `${y}-${m}-${day}`;
-
-            const wrapper = cellMap[dateKey];
-            if (wrapper) {
-                const highlight = document.createElement('div');
-                highlight.className = 'trip-highlight';
-
-                if (record.isSettled) {
-                    highlight.classList.add('settled');
-                } else {
-                    highlight.classList.add('unsettled');
-                }
-
-                if (isSingleDay) {
-                    highlight.classList.add('single');
-                } else if (dateKey === startStr) {
-                    highlight.classList.add('start');
-                } else if (dateKey === endStr) {
-                    highlight.classList.add('end');
-                } else {
-                    highlight.classList.add('mid');
-                }
-
-                wrapper.appendChild(highlight);
-            }
-        }
-    });
-
-    // After setting the background capsules, we also update the details list (Step 5)
-    renderCalendarList();
-}
-
-
 // --- Form Dynamic Logic ---
 
 const btnSetDailyRate = document.getElementById('btnSetDailyRate');
@@ -976,7 +431,7 @@ let dailyRateModalInstance = null;
 
 if (btnSetDailyRate) {
     btnSetDailyRate.addEventListener('click', () => {
-        dailyRateInput.value = currentDailyRate;
+        dailyRateInput.value = appState.currentDailyRate;
         const modalEl = document.getElementById('dailyRateModal');
         if (!dailyRateModalInstance) {
             dailyRateModalInstance = new bootstrap.Modal(modalEl);
@@ -989,13 +444,13 @@ if (saveDailyRateBtn) {
     saveDailyRateBtn.addEventListener('click', () => {
         const val = parseInt(dailyRateInput.value, 10);
         if (!isNaN(val) && val >= 0) {
-            currentDailyRate = val;
+            appState.currentDailyRate = val;
             // Clear manual override since they are explicitly setting the rate
             delete allowanceInput.dataset.manualOverride;
             calculateAllowance();
             if (dailyRateModalInstance) dailyRateModalInstance.hide();
         } else {
-            alert('請輸入有效的金額');
+            showToast('請輸入有效的金額', 'warning');
         }
     });
 }
@@ -1046,7 +501,7 @@ const calculateAllowance = (systemOnly = false) => {
 
         if (overlapMs > 0) {
             const overlapHours = overlapMs / (1000 * 60 * 60);
-            const defaultAllowance = currentDailyRate;
+            const defaultAllowance = appState.currentDailyRate;
             if (overlapHours >= 4) {
                 totalAllowance += defaultAllowance;
             } else {
@@ -1063,7 +518,7 @@ const calculateAllowance = (systemOnly = false) => {
 
     if (!allowanceInput.dataset.manualOverride) {
         allowanceInput.value = totalAllowance;
-        timeCalcHint.innerHTML = `<span class="badge bg-primary">系統試算</span> 每日 $${currentDailyRate}｜共 ${daysCount} 天｜雜費小計 $${totalAllowance}`;
+        timeCalcHint.innerHTML = `<span class="badge bg-primary">系統試算</span> 每日 $${appState.currentDailyRate}｜共 ${daysCount} 天｜雜費小計 $${totalAllowance}`;
     } else {
          timeCalcHint.innerHTML = `<span class="badge bg-warning text-dark">手動修改</span> 已手動調整雜費（原系統估算為 ${allowanceInput.dataset.systemEstimate || 0}）`;
     }
@@ -1357,9 +812,9 @@ addReceiptBtn.addEventListener('click', () => {
 });
 
 function getRouteFees() {
-    const price = userSettings.pricePerKm || 3;
-    const hsrKm = userSettings.hsrKm || 0;
-    const busKm = userSettings.busKm || 0;
+    const price = appState.userSettings.pricePerKm || 3;
+    const hsrKm = appState.userSettings.hsrKm || 0;
+    const busKm = appState.userSettings.busKm || 0;
     return {
         hsr: { km: hsrKm, roundTripKm: hsrKm * 2, fee: Math.round(hsrKm * 2 * price) },
         bus: { km: busKm, roundTripKm: busKm * 2, fee: Math.round(busKm * 2 * price) }
@@ -1462,13 +917,13 @@ document.addEventListener('DOMContentLoaded', () => {
             receiptsContainer.innerHTML = '';
 
             // Reset equipment
-            currentEquipmentList = [];
-            currentEquipmentTotalQty = 0;
-            currentEquipmentNote = '';
+            appState.currentEquipmentList = [];
+            appState.currentEquipmentTotalQty = 0;
+            appState.currentEquipmentNote = '';
             updateEquipmentSummaryUI();
 
             // Set default daily rate for new records
-            currentDailyRate = userSettings.defaultDailyAllowance || 400;
+            appState.currentDailyRate = appState.userSettings.defaultDailyAllowance || 400;
 
             // Set default start/end times
             const now = new Date();
@@ -1509,18 +964,18 @@ saveRecordBtn.addEventListener('click', async () => {
     }
 
     if (transportTypeSelect.value === 'public' && !hsrRadio.checked && !busRadio.checked) {
-        alert('請選擇高鐵或客運');
+        showToast('請選擇高鐵或客運', 'warning');
         return;
     }
 
     // Explicit auth check: must be a guest, or a logged in google user
-    if (!currentUser || (!currentUser.isGuest && !currentUser.uid)) {
-        alert('尚未登入，請先使用 Google 登入後再儲存！');
+    if (!appState.currentUser || (!appState.currentUser.isGuest && !appState.currentUser.uid)) {
+        showToast('尚未登入，請先使用 Google 登入後再儲存！', 'warning');
         return;
     }
 
     if (!window.firebaseData) {
-        alert('系統尚未就緒，請重新整理後再試');
+        showToast('系統尚未就緒，請重新整理後再試', 'warning');
         return;
     }
 
@@ -1642,9 +1097,9 @@ saveRecordBtn.addEventListener('click', async () => {
 
         const totalVal = parseInt(totalAmountInput.value) || 0;
 
-        let equipmentList = currentEquipmentList;
-        let equipmentTotalQty = currentEquipmentTotalQty;
-        const equipmentNote = currentEquipmentNote;
+        let equipmentList = appState.currentEquipmentList;
+        let equipmentTotalQty = appState.currentEquipmentTotalQty;
+        const equipmentNote = appState.currentEquipmentNote;
 
         const recordData = {
             userId: currentUser.uid,
@@ -1654,7 +1109,7 @@ saveRecordBtn.addEventListener('click', async () => {
             startTime: startVal,
             endTime: endVal,
             allowance: allowanceVal,
-            dailyAllowanceRate: currentDailyRate,
+            dailyAllowanceRate: appState.currentDailyRate,
             leader: leaderVal,
             companions,
             transportType: transportTypeVal,
@@ -1690,6 +1145,7 @@ saveRecordBtn.addEventListener('click', async () => {
             const modalInstance = bootstrap.Modal.getInstance(modalEl) || new bootstrap.Modal(modalEl);
             modalInstance.hide();
         }
+        showToast(isEdit ? '已更新出差紀錄' : '已新增出差紀錄', 'success');
 
     } catch (error) {
         console.error("Save error:", error.code, error.message, error);
@@ -1703,7 +1159,7 @@ saveRecordBtn.addEventListener('click', async () => {
             errorMsg = "網路連線異常，請檢查您的網路狀態。";
         }
 
-        alert(errorMsg);
+        showToast(errorMsg, 'danger');
     } finally {
         saveRecordBtn.disabled = false;
         saveSpinner.classList.add('d-none');
@@ -1735,13 +1191,13 @@ window.addEventListener('authReady', () => {
     unsubscribeRecords = onSnapshot(q, async (snapshot) => {
         loadingIndicator.style.display = 'none';
         recordsContainer.innerHTML = '';
-        currentRecords = [];
+        appState.currentRecords = [];
         let unsettledTotal = 0;
 
         snapshot.forEach((docSnap) => {
             const data = docSnap.data();
             const record = { id: docSnap.id, ...data };
-            currentRecords.push(record);
+            appState.currentRecords.push(record);
 
             if (!record.isSettled) unsettledTotal += record.totalAmount;
         });
@@ -1750,7 +1206,7 @@ window.addEventListener('authReady', () => {
         if (typeof renderFilteredRecordsList === 'function') {
             renderFilteredRecordsList();
         } else {
-            currentRecords.forEach(r => renderRecordCard(r));
+            appState.currentRecords.forEach(r => renderRecordCard(r));
         }
 
         if (unsettledTotal > 0) {
@@ -1772,11 +1228,10 @@ window.addEventListener('authReady', () => {
         // Also ensure audit logs are pre-fetched and available when switching
         fetchAndRenderAuditLogs();
 
-        await cleanupOldImages(currentRecords);
+        await cleanupOldImages(appState.currentRecords);
     });
 });
 
-const escapeHtml = (unsafe) => (unsafe || '').toString().replace(/[&<"'>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const renderRecordCard = (record, container = recordsContainer) => {
     const col = document.createElement('div');
@@ -2058,7 +1513,7 @@ if (settleAmountInputEl) {
 }
 
 const openSettleModal = (docId, mode = 'settle') => {
-    const record = currentRecords.find(r => r.id === docId);
+    const record = appState.currentRecords.find(r => r.id === docId);
     if (!record) return;
 
     pendingSettleDocId = docId;
@@ -2093,19 +1548,19 @@ document.getElementById('confirmSettleBtn').addEventListener('click', async () =
 
     const settleDateStr = document.getElementById('settleDateInput').value;
     if (!settleDateStr) {
-        alert("請選擇入帳日期");
+        showToast('請選擇入帳日期', 'warning');
         return;
     }
 
     const settleAmountStr = document.getElementById('settleAmountInput').value;
     const settleAmount = parseFloat(settleAmountStr);
     if (isNaN(settleAmount) || settleAmount < 0) {
-        alert("請輸入實際入帳金額");
+        showToast('請輸入實際入帳金額', 'warning');
         return;
     }
 
     if (!window.firebaseData) {
-        alert('系統尚未就緒，請重新整理後再試');
+        showToast('系統尚未就緒，請重新整理後再試', 'warning');
         return;
     }
 
@@ -2123,7 +1578,7 @@ document.getElementById('confirmSettleBtn').addEventListener('click', async () =
             settledAmount: settleAmount
         });
 
-        const record = currentRecords.find(r => r.id === pendingSettleDocId);
+        const record = appState.currentRecords.find(r => r.id === pendingSettleDocId);
         if (record) {
             const actionType = pendingSettleMode === 'edit-settle' ? 'update_settle' : 'settle';
             logAction(actionType, record.tripName, {
@@ -2134,10 +1589,11 @@ document.getElementById('confirmSettleBtn').addEventListener('click', async () =
         }
 
         settleDateModal.hide();
+        showToast(pendingSettleMode === 'edit-settle' ? '已更新實際入帳資訊' : '已標記為已入帳', 'success');
 
     } catch (error) {
         console.error("Settle error:", error);
-        alert("更新狀態失敗：" + error.message);
+        showToast('更新狀態失敗：' + error.message, 'danger');
     } finally {
         confirmBtn.disabled = false;
         pendingSettleDocId = null;
@@ -2165,12 +1621,13 @@ document.getElementById('dashboardView').addEventListener('click', async (e) => 
                     settledAmount: null
                 });
 
-                const record = currentRecords.find(r => r.id === docId);
+                const record = appState.currentRecords.find(r => r.id === docId);
                 if (record) {
                     logAction('unsettle', record.tripName);
                 }
+                showToast('已復原為未入帳', 'info');
             } catch (error) {
-                alert("更新狀態失敗：" + error.message);
+                showToast('更新狀態失敗：' + error.message, 'danger');
                 settleBtn.disabled = false;
             }
         }
@@ -2180,7 +1637,7 @@ document.getElementById('dashboardView').addEventListener('click', async (e) => 
     const editBtn = e.target.closest('.edit-record-btn');
     if (editBtn) {
         const id = editBtn.dataset.id;
-        const record = currentRecords.find(r => r.id === id);
+        const record = appState.currentRecords.find(r => r.id === id);
         if (record) openEditModal(record);
         return;
     }
@@ -2233,8 +1690,9 @@ document.getElementById('confirmDeleteBtn').addEventListener('click', async () =
         deleteModalInstance.hide();
         currentDeleteId = null;
         currentDeleteTripName = null;
+        showToast('已刪除出差紀錄', 'success');
     } catch (error) {
-        alert("刪除失敗：" + error.message);
+        showToast('刪除失敗：' + error.message, 'danger');
         btn.disabled = false;
         spinner.classList.add('d-none');
     }
@@ -2246,7 +1704,7 @@ const openEditModal = (record) => {
     modalTitle.textContent = '編輯紀錄';
 
     // Set daily rate for this record (fallback to global setting, then 400)
-    currentDailyRate = record.dailyAllowanceRate || userSettings.defaultDailyAllowance || 400;
+    appState.currentDailyRate = record.dailyAllowanceRate || appState.userSettings.defaultDailyAllowance || 400;
 
     document.getElementById('tripName').value = record.tripName || '';
     document.getElementById('location').value = record.location || '';
@@ -2256,9 +1714,9 @@ const openEditModal = (record) => {
     document.getElementById('leader').value = record.leader || '';
 
     // Reset and populate equipment
-    currentEquipmentList = Array.isArray(record.equipmentList) ? record.equipmentList : [];
-    currentEquipmentTotalQty = record.equipmentTotalQty || 0;
-    currentEquipmentNote = record.equipmentNote || '';
+    appState.currentEquipmentList = Array.isArray(record.equipmentList) ? record.equipmentList : [];
+    appState.currentEquipmentTotalQty = record.equipmentTotalQty || 0;
+    appState.currentEquipmentNote = record.equipmentNote || '';
     updateEquipmentSummaryUI();
 
     // Clear and populate companions
@@ -2466,770 +1924,11 @@ const cleanupOldImages = async (records) => {
 };
 
 
-// --- Calendar Logic ---
-const calendarRecordsContainer = document.getElementById('calendarRecordsContainer');
-const selectedDateTitle = document.getElementById('selectedDateTitle');
-let selectedDateStr = new Date().toISOString().slice(0,10); // Default to today
-
-const renderCalendarList = () => {
-    calendarRecordsContainer.innerHTML = '';
-    const dateObj = new Date(selectedDateStr);
-
-    // Check if the selected date falls between any record's start and end times
-    const filteredRecords = currentRecords.filter(r => {
-        const rStartStr = r.startTime.slice(0, 10);
-        let rEndStr = r.endTime.slice(0, 10);
-        return selectedDateStr >= rStartStr && selectedDateStr <= rEndStr;
-    });
-
-    if (filteredRecords.length === 0) {
-        calendarRecordsContainer.innerHTML = '<div class="col-12 text-center text-muted py-4 small">本日無出差紀錄</div>';
-    } else {
-        filteredRecords.forEach(r => renderRecordCard(r, calendarRecordsContainer));
-    }
-};
-
-
-// --- CSV Export Logic ---
-exportBtn.addEventListener('click', () => {
-    if (!currentRecords || currentRecords.length === 0) return alert('沒有可匯出的紀錄。');
-
-    const headers = ['出差名稱', '地點', '拜訪單位', '帶隊官', '同行', '開始時間', '結束時間', '雜費', '交通方式', '駕駛', '里程數', '交通費', '發票總計', '應入帳金額', '實際入帳金額', '金額落差', '狀態', '入帳日期', '驗證裝備', '裝備備註'];
-
-    const rows = currentRecords.map(r => {
-        const typeMap = { 'car': '自行開車', 'motorcycle': '自行騎車', 'public': '大眾/其他' };
-        let receiptTotal = 0;
-        if (r.receipts) r.receipts.forEach(x => receiptTotal += x.price);
-
-        let equipmentStr = '';
-        if (r.equipmentList && r.equipmentTotalQty > 0) {
-            const displayList = r.equipmentList.map(eq => `${eq.name}×${eq.qty}`);
-            equipmentStr = `${displayList.join('、')}（共 ${r.equipmentTotalQty} 門）`;
-        }
-
-        let equipmentNoteStr = r.equipmentNote || '';
-        const expectedAmt = getExpectedAmount(r);
-        const actualAmt = r.isSettled ? getActualSettledAmount(r) : '';
-        const diffAmt = r.isSettled ? getSettlementDiff(r) : '';
-        let settledDateStr = '';
-        if (r.isSettled && r.settledAt) {
-            const d = new Date(r.settledAt);
-            if (!isNaN(d.getTime())) {
-                settledDateStr = `${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
-            }
-        }
-
-        const row = [
-            `"${(r.tripName || '').replace(/"/g, '""')}"`,
-            `"${(r.location || '').replace(/"/g, '""')}"`,
-            `"${(r.visitingUnit || '').replace(/"/g, '""')}"`,
-            `"${(r.leader || '').replace(/"/g, '""')}"`,
-            `"${(Array.isArray(r.companions) ? r.companions.join(', ') : (r.companions || '')).replace(/"/g, '""')}"`,
-            r.startTime.replace('T', ' '),
-            r.endTime.replace('T', ' '),
-            r.allowance || 0,
-            typeMap[r.transportType] || '',
-            r.driver === 'self' ? '自己' : r.driver || '',
-            r.mileage !== null ? r.mileage : '',
-            getCompleteTransportCost(r),
-            receiptTotal,
-            expectedAmt,
-            actualAmt,
-            diffAmt,
-            r.isSettled ? '已入帳' : '未入帳',
-            settledDateStr,
-            `"${equipmentStr.replace(/"/g, '""')}"`,
-            `"${equipmentNoteStr.replace(/"/g, '""')}"`
-        ];
-        return row.join(',');
-    });
-
-    const csvContent = headers.join(',') + '\n' + rows.join('\n');
-    const blob = new Blob(['\uFEFF' + csvContent], { type: 'text/csv;charset=utf-8;' });
-    const link = document.createElement("a");
-    link.href = URL.createObjectURL(blob);
-    link.download = `差旅費紀錄_${new Date().toISOString().slice(0,10)}.csv`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-});
-
-// --- Custom Vanilla JS Calendar Logic ---
-let currentDate = new Date();
-let selectedDate = new Date();
-
-function renderCustomCalendar() {
-    const calendarContainer = document.getElementById('calendar');
-    if (!calendarContainer) return;
-
-    calendarContainer.innerHTML = '';
-    calendarContainer.className = 'custom-calendar text-main-custom';
-
-    const year = currentDate.getFullYear();
-    const month = currentDate.getMonth();
-
-    // Header
-    const header = document.createElement('div');
-    header.className = 'calendar-header';
-
-    const prevBtn = document.createElement('button');
-    prevBtn.innerHTML = '<i class="bi bi-chevron-left"></i>';
-    prevBtn.onclick = () => {
-        currentDate.setMonth(month - 1);
-        renderCustomCalendar();
-    };
-
-    const nextBtn = document.createElement('button');
-    nextBtn.innerHTML = '<i class="bi bi-chevron-right"></i>';
-    nextBtn.onclick = () => {
-        currentDate.setMonth(month + 1);
-        renderCustomCalendar();
-    };
-
-    const title = document.createElement('h5');
-    title.textContent = `${year}年 ${month + 1}月`;
-
-    header.appendChild(prevBtn);
-    header.appendChild(title);
-    header.appendChild(nextBtn);
-    calendarContainer.appendChild(header);
-
-    // Weekdays
-    const weekdays = document.createElement('div');
-    weekdays.className = 'calendar-weekdays';
-    const days = ['日', '一', '二', '三', '四', '五', '六'];
-    days.forEach(day => {
-        const div = document.createElement('div');
-        div.textContent = day;
-        weekdays.appendChild(div);
-    });
-    calendarContainer.appendChild(weekdays);
-
-    // Grid
-    const grid = document.createElement('div');
-    grid.className = 'calendar-grid';
-
-    const firstDay = new Date(year, month, 1);
-    const lastDay = new Date(year, month + 1, 0);
-    const prevLastDay = new Date(year, month, 0);
-
-    const startDayIndex = firstDay.getDay(); // 0 (Sun) to 6 (Sat)
-
-    // Previous month's days
-    for (let i = startDayIndex - 1; i >= 0; i--) {
-        const dayDiv = createCalendarDay(year, month - 1, prevLastDay.getDate() - i, true);
-        grid.appendChild(dayDiv);
-    }
-
-    // Current month's days
-    for (let i = 1; i <= lastDay.getDate(); i++) {
-        const dayDiv = createCalendarDay(year, month, i, false);
-        grid.appendChild(dayDiv);
-    }
-
-    // Next month's days (to fill 42 cells)
-    const totalCells = grid.children.length;
-    for (let i = 1; i <= (42 - totalCells); i++) {
-        const dayDiv = createCalendarDay(year, month + 1, i, true);
-        grid.appendChild(dayDiv);
-    }
-
-    calendarContainer.appendChild(grid);
-
-    // After rendering calendar, also render continuous trips (Step 4)
-    // and trigger update for selected date
-    updateCalendarRecords(selectedDate);
-}
-
-function createCalendarDay(year, month, day, isOtherMonth) {
-    const dateObj = new Date(year, month, day);
-    const wrapper = document.createElement('div');
-    wrapper.className = 'calendar-day-wrapper';
-
-    // Store exact date as yyyy-mm-dd for easy comparison later
-    const y = dateObj.getFullYear();
-    const m = String(dateObj.getMonth() + 1).padStart(2, '0');
-    const d = String(dateObj.getDate()).padStart(2, '0');
-    wrapper.dataset.date = `${y}-${m}-${d}`;
-
-    const cell = document.createElement('div');
-    cell.className = 'calendar-cell';
-    cell.textContent = day;
-
-    if (isOtherMonth) {
-        cell.classList.add('other-month');
-    }
-
-    const today = new Date();
-    if (dateObj.getDate() === today.getDate() &&
-        dateObj.getMonth() === today.getMonth() &&
-        dateObj.getFullYear() === today.getFullYear()) {
-        cell.classList.add('today');
-    }
-
-    if (dateObj.getDate() === selectedDate.getDate() &&
-        dateObj.getMonth() === selectedDate.getMonth() &&
-        dateObj.getFullYear() === selectedDate.getFullYear()) {
-        cell.classList.add('selected');
-    }
-
-    cell.onclick = () => {
-        selectedDate = new Date(dateObj);
-
-        // Sync the globally used selectedDateStr
-        const y = selectedDate.getFullYear();
-        const m = String(selectedDate.getMonth() + 1).padStart(2, '0');
-        const d = String(selectedDate.getDate()).padStart(2, '0');
-        selectedDateStr = `${y}-${m}-${d}`;
-
-        // Update the display title
-        if (selectedDateTitle) {
-            const isToday = y === new Date().getFullYear() &&
-                            selectedDate.getMonth() === new Date().getMonth() &&
-                            selectedDate.getDate() === new Date().getDate();
-            selectedDateTitle.textContent = isToday ? '今天' : `${m}月${d}日`;
-        }
-
-        renderCustomCalendar(); // Re-render to update selected state and details
-    };
-
-    wrapper.appendChild(cell);
-    return wrapper;
-}
-
-// --- Global Audit Log Logic ---
-let auditLogs = [];
-
-const logAction = async (actionType, tripName, details = null) => {
-    const { db, collection, addDoc, serverTimestamp, currentUser } = window.firebaseData;
-    if (!currentUser || !db) return;
-
-    try {
-        const logData = {
-            userId: currentUser.uid,
-            actionType,
-            tripName: tripName || '未命名行程',
-            createdAt: serverTimestamp ? serverTimestamp() : new Date().toISOString()
-        };
-        if (details) {
-            logData.details = details;
-        }
-
-        if (db === 'mock_db') {
-            // Guest mode: save to local storage
-            const raw = localStorage.getItem('guest_audit_logs');
-            const logs = raw ? JSON.parse(raw) : [];
-            const newLog = { ...logData, id: Date.now().toString(), createdAt: new Date().toISOString() };
-            logs.unshift(newLog);
-            localStorage.setItem('guest_audit_logs', JSON.stringify(logs));
-            // Trigger log render if currently in audit view
-            fetchAndRenderAuditLogs();
-        } else {
-            // Real Firebase
-            await addDoc(collection(db, 'auditLogs'), logData);
-        }
-    } catch (e) {
-        console.error("Failed to log action:", e);
-        // Do not alert on every small log error to prevent annoying users, but log strictly
-    }
-};
-
-const fetchAndRenderAuditLogs = async () => {
-    const { db, collection, query, where, orderBy, getDocs, doc, deleteDoc, currentUser } = window.firebaseData;
-    if (!currentUser || !db) return;
-
-    const container = document.getElementById('auditLogsContainer');
-    if (!container) return;
-
-    container.innerHTML = '<div class="col-12 text-center text-muted py-4 small"><div class="spinner-border spinner-border-sm text-primary me-2"></div>載入中...</div>';
-
-    try {
-        let fetchedLogs = [];
-        const cutoffTime = Date.now() - (3 * 24 * 60 * 60 * 1000); // 72 hours ago
-
-        if (db === 'mock_db') {
-            const raw = localStorage.getItem('guest_audit_logs');
-            let allLogs = raw ? JSON.parse(raw) : [];
-
-            // Filter logs strictly within 3 days
-            fetchedLogs = allLogs.filter(log => {
-                const logTime = new Date(log.createdAt).getTime();
-                return logTime >= cutoffTime;
-            });
-
-            // If we removed anything, update local storage
-            if (fetchedLogs.length !== allLogs.length) {
-                localStorage.setItem('guest_audit_logs', JSON.stringify(fetchedLogs));
-            }
-        } else {
-            // Note: This requires a composite index in Firestore on 'userId' ASC and 'createdAt' DESC.
-            const q = query(
-                collection(db, 'auditLogs'),
-                where('userId', '==', currentUser.uid),
-                orderBy('createdAt', 'desc')
-            );
-            const snapshot = await getDocs(q);
-
-            // Use Promise.all to handle deletions asynchronously without blocking the render
-            const deletePromises = [];
-
-            snapshot.forEach(docSnap => {
-                const data = docSnap.data();
-                // Handle both Firestore Timestamps and ISO strings
-                let logTime = 0;
-                if (data.createdAt && data.createdAt.toDate) {
-                    logTime = data.createdAt.toDate().getTime();
-                } else if (data.createdAt) {
-                    logTime = new Date(data.createdAt).getTime();
-                }
-
-                if (logTime >= cutoffTime) {
-                    fetchedLogs.push({ id: docSnap.id, ...data });
-                } else {
-                    // Log is too old, delete it from Firestore
-                    deletePromises.push(deleteDoc(doc(db, 'auditLogs', docSnap.id)).catch(e => console.error("Error deleting old audit log", e)));
-                }
-            });
-
-            // Execute deletions in background
-            if (deletePromises.length > 0) {
-                Promise.all(deletePromises);
-            }
-        }
-
-        auditLogs = fetchedLogs;
-        renderAuditLogs();
-
-    } catch (error) {
-        container.innerHTML = `<div class="col-12 text-center text-danger py-4 small">讀取紀錄失敗<br><span class="text-muted mt-2 d-block" style="font-size:0.7rem;">(若為「需建立索引」錯誤，請至 Firebase Console 設定 Composite Index)</span></div>`;
-        console.error("Fetch audit logs error:", error);
-    }
-};
-
-const renderAuditLogs = () => {
-    const container = document.getElementById('auditLogsContainer');
-    if (!container) return;
-
-    if (auditLogs.length === 0) {
-        container.innerHTML = '<div class="col-12 text-center py-5"><i class="bi bi-clock-history text-muted mb-3 d-block" style="font-size: 4rem; opacity: 0.5;"></i><h5 class="fw-bold text-main-custom">目前無任何編輯紀錄</h5><p class="text-muted small mb-4">當您新增、修改或刪除任務時，系統會自動將操作日誌紀錄於此。</p></div>';
-        return;
-    }
-
-    let html = '';
-
-    auditLogs.forEach(log => {
-        let actionStr = '';
-        let iconHtml = '';
-        let colorClass = '';
-
-        switch (log.actionType) {
-            case 'create':
-                actionStr = '新增了行程';
-                iconHtml = '<i class="bi bi-plus-circle text-primary"></i>';
-                colorClass = 'text-primary';
-                break;
-            case 'update':
-                actionStr = '修改了行程';
-                iconHtml = '<i class="bi bi-pencil-square text-info"></i>';
-                colorClass = 'text-info';
-                break;
-            case 'delete':
-                actionStr = '刪除了行程';
-                iconHtml = '<i class="bi bi-trash text-danger"></i>';
-                colorClass = 'text-danger';
-                break;
-            case 'settle':
-                actionStr = '標記為已入帳';
-                if (log.details) {
-                    const parts = [];
-                    if (log.details.settledDate) parts.push(`入帳日期 ${log.details.settledDate}`);
-                    if (typeof log.details.settledAmount === 'number') parts.push(`實際入帳 $${log.details.settledAmount.toLocaleString()}`);
-                    if (parts.length > 0) actionStr += ` (${parts.join('，')})`;
-                }
-                iconHtml = '<i class="bi bi-check-circle-fill text-success"></i>';
-                colorClass = 'text-success';
-                break;
-            case 'update_settle':
-                actionStr = '修改實際入帳資訊';
-                if (log.details) {
-                    const parts = [];
-                    if (log.details.settledDate) parts.push(`入帳日期 ${log.details.settledDate}`);
-                    if (typeof log.details.settledAmount === 'number') parts.push(`實際入帳 $${log.details.settledAmount.toLocaleString()}`);
-                    if (parts.length > 0) actionStr += ` (${parts.join('，')})`;
-                }
-                iconHtml = '<i class="bi bi-cash-coin text-success"></i>';
-                colorClass = 'text-success';
-                break;
-            case 'unsettle':
-                actionStr = '復原為未入帳';
-                iconHtml = '<i class="bi bi-arrow-counterclockwise text-secondary"></i>';
-                colorClass = 'text-secondary';
-                break;
-            default:
-                actionStr = '操作了行程';
-                iconHtml = '<i class="bi bi-activity text-muted"></i>';
-                colorClass = 'text-muted';
-        }
-
-        // Format Date
-        let dateStr = '';
-        if (log.createdAt && log.createdAt.toDate) {
-            // Firestore Timestamp
-            dateStr = log.createdAt.toDate().toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-        } else if (log.createdAt) {
-            // ISO String
-            const d = new Date(log.createdAt);
-            dateStr = d.toLocaleString('zh-TW', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
-        }
-
-        html += `
-        <div class="col-12">
-            <div class="card record-card bg-custom-card text-main-custom p-3 d-flex flex-row align-items-center">
-                <div class="me-3 fs-3">
-                    ${iconHtml}
-                </div>
-                <div class="flex-grow-1">
-                    <div class="fw-bold mb-1">
-                        <span class="${colorClass}">${actionStr}</span>：${escapeHtml(log.tripName)}
-                    </div>
-                    <div class="small text-muted">${dateStr}</div>
-                </div>
-            </div>
-        </div>`;
-    });
-
-    container.innerHTML = html;
-};
-
-// --- Stats & Calculations Logic ---
-let currentStatsFilter = 'all';
-
-const calculateAndRenderStats = () => {
-    if (!currentRecords) return;
-
-    const startFilter = document.getElementById('statsStartDate').value;
-    const endFilter = document.getElementById('statsEndDate').value;
-
-    let filteredRecords = [...currentRecords];
-
-    if (startFilter || endFilter) {
-        filteredRecords = filteredRecords.filter(r => {
-            const tripDate = r.startTime.split('T')[0];
-            let pass = true;
-            if (startFilter && tripDate < startFilter) pass = false;
-            if (endFilter && tripDate > endFilter) pass = false;
-            return pass;
-        });
-    }
-
-    // Sort newest first by trip startTime
-    filteredRecords.sort((a, b) => new Date(b.startTime) - new Date(a.startTime));
-
-    let totalDays = 0;
-    let totalAllowance = 0;
-    let totalAccommodation = 0;
-    let totalTransport = 0;
-    let totalOther = 0;
-    let grandTotal = 0;
-
-    // Reconciliation counters (only settled records count toward discrepancy totals)
-    let settledCount = 0;
-    let settledExpectedTotal = 0;
-    let settledActualTotal = 0;
-    let discrepancyCount = 0;
-    let underpaidTotal = 0;
-    let overpaidTotal = 0;
-    let unsettledCount = 0;
-    let unsettledExpectedTotal = 0;
-
-    let breakdownHtml = '';
-    let renderedBreakdownCount = 0;
-
-    filteredRecords.forEach(record => {
-        // Calculate Days
-        let days = 1;
-        if (record.startTime && record.endTime) {
-            const msStart = new Date(record.startTime).getTime();
-            const msEnd = new Date(record.endTime).getTime();
-            if (msEnd > msStart) {
-                days = Math.max(1, Math.ceil((msEnd - msStart) / (1000 * 60 * 60 * 24)));
-            }
-        }
-        totalDays += days;
-
-        // Add to main buckets
-        const allowance = record.allowance || 0;
-        totalAllowance += allowance;
-
-        let transport = getCompleteTransportCost(record);
-        let accommodation = 0;
-        let other = 0;
-
-        // Process Receipts
-        let receiptBreakdownHtml = '';
-        if (record.receipts && record.receipts.length > 0) {
-            record.receipts.forEach(receipt => {
-                const name = receipt.name.toLowerCase();
-                const price = receipt.price || 0;
-
-                // Categorization Rules
-                if (/住宿|飯店|旅館|民宿|hotel|motel|inn/i.test(name)) {
-                    accommodation += price;
-                } else if (/車票|高鐵|台鐵|火車|客運|捷運|計程車|機票|taxi|ticket/i.test(name)) {
-                    transport += price;
-                } else {
-                    other += price;
-                }
-
-                receiptBreakdownHtml += `
-                    <div class="d-flex justify-content-between text-muted small ms-3 mb-1 border-start ps-2 border-primary">
-                        <span><i class="bi bi-receipt me-1"></i>${escapeHtml(receipt.name)}</span>
-                        <span>$${price.toLocaleString()}</span>
-                    </div>
-                `;
-            });
-        }
-
-        totalAccommodation += accommodation;
-        totalTransport += transport;
-        totalOther += other;
-
-        const expectedAmount = getExpectedAmount(record);
-        const actualAmount = getActualSettledAmount(record);
-        const diffAmount = getSettlementDiff(record);
-        grandTotal += expectedAmount;
-
-        if (record.isSettled) {
-            settledCount += 1;
-            settledExpectedTotal += expectedAmount;
-            settledActualTotal += actualAmount;
-            if (diffAmount !== 0) {
-                discrepancyCount += 1;
-                if (diffAmount < 0) underpaidTotal += diffAmount;
-                if (diffAmount > 0) overpaidTotal += diffAmount;
-            }
-        } else {
-            unsettledCount += 1;
-            unsettledExpectedTotal += expectedAmount;
-        }
-
-        // Apply breakdown list filter
-        if (currentStatsFilter === 'settled' && !record.isSettled) return;
-        if (currentStatsFilter === 'unsettled' && record.isSettled) return;
-        if (currentStatsFilter === 'discrepancy' && (!record.isSettled || diffAmount === 0)) return;
-
-        renderedBreakdownCount += 1;
-
-        // Status & discrepancy badge
-        let headerBadgeHtml = '';
-        if (record.isSettled) {
-            if (diffAmount < 0) {
-                headerBadgeHtml = `<span class="badge bg-danger rounded-pill">少入帳 ${formatSignedCurrency(diffAmount)}</span>`;
-            } else if (diffAmount > 0) {
-                headerBadgeHtml = `<span class="badge bg-success rounded-pill">多入帳 ${formatSignedCurrency(diffAmount)}</span>`;
-            } else {
-                headerBadgeHtml = `<span class="badge bg-success bg-opacity-75 rounded-pill">已入帳・相符</span>`;
-            }
-        } else {
-            headerBadgeHtml = `<span class="badge bg-secondary rounded-pill">未入帳</span>`;
-        }
-
-        let settledDateNote = '';
-        if (record.isSettled && record.settledAt) {
-            const d = new Date(record.settledAt);
-            if (!isNaN(d.getTime())) {
-                settledDateNote = ` · 入帳於 ${d.getFullYear()}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`;
-            }
-        }
-
-        // Separated Expected / Actual / Discrepancy box
-        let reconcileBoxHtml = '';
-        if (record.isSettled) {
-            const diffClass = getDiffColorClass(diffAmount);
-            const diffText = diffAmount === 0 ? '$0（相符）' : formatSignedCurrency(diffAmount);
-            reconcileBoxHtml = `
-                <div class="reconcile-summary-box mt-2">
-                    <div class="d-flex justify-content-between small mb-1">
-                        <span class="text-muted">應入帳（原紀錄）</span>
-                        <span class="fw-bold text-main-custom">$${expectedAmount.toLocaleString()}</span>
-                    </div>
-                    <div class="d-flex justify-content-between small mb-1">
-                        <span class="text-muted">實際入帳</span>
-                        <span class="fw-bold text-success">$${actualAmount.toLocaleString()}</span>
-                    </div>
-                    <div class="d-flex justify-content-between small pt-1 mt-1 border-top" style="border-color: var(--border-color) !important;">
-                        <span class="fw-bold text-muted">單筆落差</span>
-                        <span class="fw-bold ${diffClass}">${diffText}</span>
-                    </div>
-                </div>
-                <div class="text-end mt-2">
-                    <button type="button" class="btn btn-sm btn-outline-success rounded-pill px-3 fw-bold toggle-settle-btn" data-id="${record.id}" data-action="edit-settle">
-                        <i class="bi bi-cash-coin me-1"></i>修改實際入帳
-                    </button>
-                </div>
-            `;
-        } else {
-            reconcileBoxHtml = `
-                <div class="reconcile-summary-box mt-2">
-                    <div class="d-flex justify-content-between small mb-1">
-                        <span class="text-muted">應入帳（原紀錄）</span>
-                        <span class="fw-bold text-danger">$${expectedAmount.toLocaleString()}</span>
-                    </div>
-                    <div class="d-flex justify-content-between small mb-1">
-                        <span class="text-muted">實際入帳</span>
-                        <span class="text-muted">尚未入帳</span>
-                    </div>
-                    <div class="d-flex justify-content-between small pt-1 mt-1 border-top" style="border-color: var(--border-color) !important;">
-                        <span class="fw-bold text-muted">單筆落差</span>
-                        <span class="text-muted">--（尚未計入）</span>
-                    </div>
-                </div>
-                <div class="text-end mt-2">
-                    <button type="button" class="btn btn-sm btn-outline-primary rounded-pill px-3 fw-bold toggle-settle-btn" data-id="${record.id}" data-action="settle">
-                        <i class="bi bi-check2-circle me-1"></i>標記為已入帳
-                    </button>
-                </div>
-            `;
-        }
-
-        // Build Breakdown Card HTML
-        breakdownHtml += `
-            <div class="card bg-custom-card border-0 shadow-sm rounded-4 text-main-custom p-3">
-                <div class="d-flex justify-content-between align-items-start gap-2 mb-1">
-                    <h6 class="fw-bold mb-0 text-primary">${escapeHtml(record.tripName)}</h6>
-                    <div class="d-flex align-items-center gap-1 flex-shrink-0">
-                        ${headerBadgeHtml}
-                        <span class="badge bg-light text-dark border">${days} 天</span>
-                    </div>
-                </div>
-                <div class="small text-muted mb-2"><i class="bi bi-clock me-1"></i>${record.startTime.split('T')[0]}${settledDateNote}</div>
-                <div class="d-flex justify-content-between small mb-1">
-                    <span>雜費</span><span>$${allowance.toLocaleString()}</span>
-                </div>
-                <div class="d-flex justify-content-between small mb-1">
-                    <span>交通費(含油資)</span><span>$${transport.toLocaleString()}</span>
-                </div>
-                <div class="d-flex justify-content-between small mb-1">
-                    <span>住宿費</span><span>$${accommodation.toLocaleString()}</span>
-                </div>
-                <div class="d-flex justify-content-between small mb-1">
-                    <span>其他費用</span><span>$${other.toLocaleString()}</span>
-                </div>
-                ${receiptBreakdownHtml}
-                ${reconcileBoxHtml}
-            </div>
-        `;
-    });
-
-    if (filteredRecords.length === 0) {
-        breakdownHtml = '<div class="text-center text-muted py-5">此區間沒有任何出差紀錄。</div>';
-    } else if (renderedBreakdownCount === 0) {
-        const emptyMsgMap = {
-            settled: '此區間沒有已入帳的紀錄。',
-            discrepancy: '此區間所有已入帳紀錄的金額皆與原紀錄相符，沒有落差！',
-            unsettled: '此區間沒有未入帳的紀錄。',
-            all: '此區間沒有任何出差紀錄。'
-        };
-        breakdownHtml = `<div class="text-center text-muted py-5">${emptyMsgMap[currentStatsFilter] || '沒有符合條件的紀錄。'}</div>`;
-    }
-
-    // Update Reconciliation Overview DOM
-    const totalDiff = settledActualTotal - settledExpectedTotal;
-    const settledCountLabelEl = document.getElementById('statSettledCountLabel');
-    const settledExpectedEl = document.getElementById('statSettledExpected');
-    const settledActualEl = document.getElementById('statSettledActual');
-    const totalDiffEl = document.getElementById('statTotalDiff');
-    const diffCardEl = document.getElementById('statDiffCard');
-    const diffDetailEl = document.getElementById('statDiffDetail');
-    const unsettledNoteEl = document.getElementById('statUnsettledNote');
-
-    if (settledCountLabelEl) settledCountLabelEl.textContent = `已入帳 ${settledCount} 筆`;
-    if (settledExpectedEl) settledExpectedEl.textContent = settledExpectedTotal.toLocaleString();
-    if (settledActualEl) settledActualEl.textContent = settledActualTotal.toLocaleString();
-    if (totalDiffEl) {
-        totalDiffEl.textContent = formatSignedCurrency(totalDiff);
-        totalDiffEl.style.color = totalDiff < 0 ? '#c92a2a' : (totalDiff > 0 ? '#2b8a3e' : '#212529');
-    }
-    if (diffCardEl) {
-        diffCardEl.classList.remove('diff-card-negative', 'diff-card-positive', 'diff-card-zero');
-        if (totalDiff < 0) diffCardEl.classList.add('diff-card-negative');
-        else if (totalDiff > 0) diffCardEl.classList.add('diff-card-positive');
-        else diffCardEl.classList.add('diff-card-zero');
-    }
-    if (diffDetailEl) {
-        if (settledCount === 0) {
-            diffDetailEl.textContent = '此區間尚無已入帳紀錄';
-        } else if (discrepancyCount === 0) {
-            diffDetailEl.textContent = `已入帳 ${settledCount} 筆，金額皆與原紀錄相符`;
-        } else {
-            const parts = [];
-            if (underpaidTotal < 0) parts.push(`少領 ${formatSignedCurrency(underpaidTotal)}`);
-            if (overpaidTotal > 0) parts.push(`多領 ${formatSignedCurrency(overpaidTotal)}`);
-            diffDetailEl.textContent = `有落差 ${discrepancyCount} 筆（${parts.join(' / ')}）`;
-        }
-    }
-    if (unsettledNoteEl) {
-        if (unsettledCount > 0) {
-            unsettledNoteEl.style.display = 'block';
-            unsettledNoteEl.innerHTML = `<i class="bi bi-hourglass-split me-1"></i>另有尚未入帳 ${unsettledCount} 筆（應入帳 $${unsettledExpectedTotal.toLocaleString()}，不計入落差）`;
-        } else {
-            unsettledNoteEl.style.display = 'none';
-            unsettledNoteEl.textContent = '';
-        }
-    }
-
-    // Update Filter Pill Counts
-    const countAllEl = document.getElementById('statsCountAll');
-    const countSettledEl = document.getElementById('statsCountSettled');
-    const countDiffEl = document.getElementById('statsCountDiff');
-    const countUnsettledEl = document.getElementById('statsCountUnsettled');
-    if (countAllEl) countAllEl.textContent = filteredRecords.length;
-    if (countSettledEl) countSettledEl.textContent = settledCount;
-    if (countDiffEl) countDiffEl.textContent = discrepancyCount;
-    if (countUnsettledEl) countUnsettledEl.textContent = unsettledCount;
-
-    // Update Category Overview DOM
-    document.getElementById('statDays').textContent = `${totalDays} 天`;
-    document.getElementById('statAllowance').textContent = totalAllowance.toLocaleString();
-    document.getElementById('statAccommodation').textContent = totalAccommodation.toLocaleString();
-    document.getElementById('statTransport').textContent = totalTransport.toLocaleString();
-    document.getElementById('statOther').textContent = totalOther.toLocaleString();
-    document.getElementById('statTotal').textContent = grandTotal.toLocaleString();
-
-    document.getElementById('statsBreakdownContainer').innerHTML = breakdownHtml;
-};
-
-// Event Listeners for Filters
-document.getElementById('filterStatsBtn').addEventListener('click', calculateAndRenderStats);
-document.getElementById('resetStatsFilterBtn').addEventListener('click', () => {
-    document.getElementById('statsStartDate').value = '';
-    document.getElementById('statsEndDate').value = '';
-    currentStatsFilter = 'all';
-    document.querySelectorAll('#statsFilterBar .stats-filter-pill').forEach(btn => {
-        btn.classList.toggle('active', btn.dataset.statsFilter === 'all');
-    });
-    calculateAndRenderStats();
-});
-
-const statsFilterBarEl = document.getElementById('statsFilterBar');
-if (statsFilterBarEl) {
-    statsFilterBarEl.addEventListener('click', (e) => {
-        const pill = e.target.closest('.stats-filter-pill');
-        if (!pill) return;
-        currentStatsFilter = pill.dataset.statsFilter || 'all';
-        statsFilterBarEl.querySelectorAll('.stats-filter-pill').forEach(btn => {
-            btn.classList.toggle('active', btn === pill);
-        });
-        calculateAndRenderStats();
-    });
-}
-
-
 // --- Search and Filter Logic for List View ---
 const renderFilteredRecordsList = () => {
     recordsContainer.innerHTML = '';
 
-    if (!currentRecords || currentRecords.length === 0) {
+    if (!appState.currentRecords || appState.currentRecords.length === 0) {
         recordsContainer.innerHTML = `
             <div class="col-12 text-center py-5">
                 <i class="bi bi-folder2-open text-muted mb-3 d-block" style="font-size: 4rem; opacity: 0.5;"></i>
@@ -3243,7 +1942,7 @@ const renderFilteredRecordsList = () => {
     const keyword = searchInput ? searchInput.value.toLowerCase().trim() : '';
     const statusFilter = statusFilterSelect ? statusFilterSelect.value : 'all';
 
-    const results = currentRecords.filter(r => {
+    const results = appState.currentRecords.filter(r => {
         // Status Filter
         if (statusFilter === 'settled' && !r.isSettled) return false;
         if (statusFilter === 'unsettled' && r.isSettled) return false;
@@ -3346,485 +2045,14 @@ unsettledBadgeBtn.addEventListener('click', () => {
     renderFilteredRecordsList();
 });
 
-// --- Locations CRUD Logic ---
-let unsubscribeLocations = null;
 
-const locationsContainer = document.getElementById('locationsContainer');
-const locationModal = new bootstrap.Modal(document.getElementById('locationModal'));
-const locationForm = document.getElementById('locationForm');
-const locIdInput = document.getElementById('locId');
-const locRegionInput = document.getElementById('locRegion');
-const locNameInput = document.getElementById('locName');
-const locUrlInput = document.getElementById('locUrl');
-const saveLocationBtn = document.getElementById('saveLocationBtn');
-const saveLocationSpinner = document.getElementById('saveLocationSpinner');
-
-const deleteLocationConfirmModal = new bootstrap.Modal(document.getElementById('deleteLocationConfirmModal'));
-const confirmDeleteLocationBtn = document.getElementById('confirmDeleteLocationBtn');
-const deleteLocationSpinner = document.getElementById('deleteLocationSpinner');
-let locationToDeleteId = null;
-let currentLocations = [];
-const locationSearchInput = document.getElementById('locationSearchInput');
-
-function loadLocations() {
-    if (unsubscribeLocations) {
-        unsubscribeLocations();
-    }
-
-    // For guest mode
-    if (currentUser && currentUser.isGuest) {
-        currentLocations = JSON.parse(localStorage.getItem('guest_locations') || '[]');
-        renderLocations();
-        return;
-    }
-
-    if (!currentUser) return;
-
-    try {
-        const q = query(collection(db, "locations"));
-
-        unsubscribeLocations = onSnapshot(q, (snapshot) => {
-            currentLocations = [];
-            snapshot.forEach((doc) => {
-                currentLocations.push({ id: doc.id, ...doc.data() });
-            });
-
-            // Sort by createdAt descending client-side to avoid index requirement
-            currentLocations.sort((a, b) => {
-                const timeA = a.createdAt && a.createdAt.toDate ? a.createdAt.toDate().getTime() : 0;
-                const timeB = b.createdAt && b.createdAt.toDate ? b.createdAt.toDate().getTime() : 0;
-                return timeB - timeA;
-            });
-
-            renderLocations();
-        }, (error) => {
-            console.error("Error loading locations:", error);
-            locationsContainer.innerHTML = `<div class="text-danger text-center">載入陣地資料失敗: ${error.message}</div>`;
-        });
-    } catch (e) {
-        console.error("Setup locations listener failed", e);
-    }
-}
-
-if (locationSearchInput) {
-    locationSearchInput.addEventListener('input', () => {
-        renderLocations();
-    });
-}
-
-function renderLocations() {
-    let locations = currentLocations;
-    const keyword = locationSearchInput ? locationSearchInput.value.trim().toLowerCase() : '';
-
-    if (keyword) {
-        locations = locations.filter(loc => loc.name && loc.name.toLowerCase().includes(keyword));
-    }
-    if (!locations || locations.length === 0) {
-        locationsContainer.innerHTML = `
-            <div class="text-center text-muted py-5">
-                <i class="bi bi-geo-alt opacity-50 mb-3 d-block" style="font-size: 3rem;"></i>
-                <p>目前還沒有任何陣地圖資，點擊右上角新增吧！</p>
-            </div>
-        `;
-        return;
-    }
-
-    // Group by region
-    const grouped = {
-        '北部': [],
-        '中部': [],
-        '南部': [],
-        '東部': [],
-        '外島': []
-    };
-
-    const ADMIN_EMAIL = 'hephaestus161@gmail.com';
-    const isUserAdmin = currentUser && currentUser.email === ADMIN_EMAIL;
-
-    const addLocationBtn = document.getElementById('addLocationBtn');
-    if (addLocationBtn) {
-        if (isUserAdmin || (currentUser && currentUser.isGuest)) {
-            addLocationBtn.style.display = 'inline-block';
-        } else {
-            addLocationBtn.style.display = 'none';
-        }
-    }
-
-    const others = [];
-
-    locations.forEach(loc => {
-        if (grouped[loc.region]) {
-            grouped[loc.region].push(loc);
-        } else {
-            others.push(loc);
-        }
-    });
-
-    let html = '';
-
-    const currentUserId = currentUser ? currentUser.uid : null;
-
-    let regionIndex = 0;
-    const renderGroup = (regionName, locs) => {
-        if (locs.length === 0) return '';
-
-        // Ensure a unique, HTML-safe ID for the collapse section
-        const regionIdSafe = `collapseRegion_${regionIndex++}`;
-
-        // If searching, auto-expand, otherwise default to collapsed
-        const isExpanded = keyword !== '' ? 'true' : 'false';
-        const collapseClass = keyword !== '' ? 'collapse show' : 'collapse';
-        const buttonClass = keyword !== '' ? 'accordion-button bg-custom-light text-main-custom fw-bold rounded-4 shadow-sm' : 'accordion-button collapsed bg-custom-light text-main-custom fw-bold rounded-4 shadow-sm';
-
-        let groupHtml = `
-            <div class="accordion-item bg-transparent border-0 mb-3">
-                <h2 class="accordion-header" id="heading_${regionIdSafe}">
-                    <button class="${buttonClass}" type="button" data-bs-toggle="collapse" data-bs-target="#${regionIdSafe}" aria-expanded="${isExpanded}" aria-controls="${regionIdSafe}" style="border: none;">
-                        <i class="bi bi-geo-alt text-primary me-2"></i>
-                        <span class="fw-bold text-main-custom me-2">${escapeHtml(regionName)}</span>
-                        <span class="badge bg-secondary rounded-pill">${locs.length}</span>
-                    </button>
-                </h2>
-                <div id="${regionIdSafe}" class="accordion-collapse ${collapseClass}" aria-labelledby="heading_${regionIdSafe}">
-                    <div class="accordion-body p-0 mt-2 rounded-4 shadow-sm bg-custom-card">
-                        <div class="list-group list-group-flush rounded-4">
-        `;
-
-        locs.forEach(loc => {
-            const canEditOrDelete = isUserAdmin || (currentUser && currentUser.isGuest);
-            const isOwner = currentUserId ? loc.userId === currentUserId : false;
-
-            groupHtml += `
-                <div class="list-group-item bg-transparent border-color d-flex justify-content-between align-items-center py-3">
-                    <div class="d-flex flex-column gap-1">
-                        <span class="fw-bold text-main-custom">${escapeHtml(loc.name)}</span>
-                        ${isUserAdmin && !isOwner ? `<small class="text-muted"><i class="bi bi-person me-1"></i>建立者: ${escapeHtml(loc.userId)}</small>` : ''}
-                    </div>
-                    <div class="d-flex gap-2">
-                        <a href="${escapeHtml(loc.mapUrl)}" target="_blank" class="btn btn-sm btn-outline-primary rounded-pill d-flex align-items-center">
-                            <i class="bi bi-cursor-fill me-1"></i> 導航
-                        </a>
-                        ${canEditOrDelete ? `
-                            <div class="dropdown">
-                                <button class="btn btn-sm btn-custom-light text-main-custom rounded-circle" type="button" data-bs-toggle="dropdown" aria-expanded="false" style="width: 30px; height: 30px; padding: 0;">
-                                    <i class="bi bi-three-dots-vertical"></i>
-                                </button>
-                                <ul class="dropdown-menu dropdown-menu-end shadow-sm border-0" style="border-radius: 12px;">
-                                    <li><button class="dropdown-item edit-location-btn" data-id="${loc.id}"><i class="bi bi-pencil me-2 text-muted"></i>編輯</button></li>
-                                    <li><button class="dropdown-item text-danger delete-location-btn" data-id="${loc.id}"><i class="bi bi-trash me-2"></i>刪除</button></li>
-                                </ul>
-                            </div>
-                        ` : ''}
-                    </div>
-                </div>
-            `;
-        });
-
-        groupHtml += `
-                        </div>
-                    </div>
-                </div>
-            </div>
-        `;
-        return groupHtml;
-    };
-
-    html = `<div class="accordion" id="locationsAccordion">${renderGroup('北部', grouped['北部'])}`;
-    html += renderGroup('中部', grouped['中部']);
-    html += renderGroup('南部', grouped['南部']);
-    html += renderGroup('東部', grouped['東部']);
-    html += renderGroup('外島', grouped['外島']);
-
-    if (others.length > 0) {
-        html += renderGroup('其他', others);
-    }
-
-    html += `</div>`; // Close accordion wrapper
-
-    locationsContainer.innerHTML = html;
-
-    // Attach events
-    document.querySelectorAll('.edit-location-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            const id = e.currentTarget.getAttribute('data-id');
-            const loc = locations.find(l => l.id === id);
-            if (loc) {
-                document.getElementById('locationModalTitle').textContent = '編輯陣地';
-                locIdInput.value = loc.id;
-                locRegionInput.value = loc.region;
-                locNameInput.value = loc.name;
-                locUrlInput.value = loc.mapUrl;
-                locationModal.show();
-            }
-        });
-    });
-
-    document.querySelectorAll('.delete-location-btn').forEach(btn => {
-        btn.addEventListener('click', (e) => {
-            locationToDeleteId = e.currentTarget.getAttribute('data-id');
-            deleteLocationConfirmModal.show();
-        });
-    });
-}
-
-// Ensure add button clears form
-document.getElementById('addLocationBtn').addEventListener('click', () => {
-    document.getElementById('locationModalTitle').textContent = '新增陣地';
-    locationForm.reset();
-    locIdInput.value = '';
-});
-
-saveLocationBtn.addEventListener('click', async () => {
-    if (!locationForm.checkValidity()) {
-        locationForm.reportValidity();
-        return;
-    }
-
-    const locId = locIdInput.value;
-    const region = locRegionInput.value;
-    const name = locNameInput.value.trim();
-    const mapUrl = locUrlInput.value.trim();
-
-    if (!currentUser) {
-        alert("請先登入");
-        return;
-    }
-
-    saveLocationBtn.disabled = true;
-    saveLocationSpinner.classList.remove('d-none');
-
-    try {
-        const locationData = {
-            region,
-            name,
-            mapUrl,
-            updatedAt: (currentUser && currentUser.isGuest) ? new Date().toISOString() : serverTimestamp()
-        };
-
-        if (currentUser && currentUser.isGuest) {
-            let localData = JSON.parse(localStorage.getItem('guest_locations') || '[]');
-            if (locId) {
-                // Update
-                const index = localData.findIndex(l => l.id === locId);
-                if (index !== -1) {
-                    localData[index] = { ...localData[index], ...locationData };
-                }
-            } else {
-                // Add
-                locationData.id = Date.now().toString();
-                locationData.userId = 'guest_user';
-                locationData.createdAt = new Date().toISOString();
-                localData.unshift(locationData);
-            }
-            localStorage.setItem('guest_locations', JSON.stringify(localData));
-            loadLocations();
-        } else {
-            if (locId) {
-                // Update
-                const locRef = doc(db, "locations", locId);
-                await withTimeout(updateDoc(locRef, locationData), 15000, '更新陣地逾時');
-            } else {
-                // Add
-                locationData.userId = currentUser.uid;
-                locationData.createdAt = serverTimestamp();
-                await withTimeout(addDoc(collection(db, "locations"), locationData), 15000, '新增陣地逾時');
-            }
-        }
-        locationModal.hide();
-    } catch (error) {
-        console.error("Error saving location:", error);
-        alert("儲存陣地失敗: " + error.message);
-    } finally {
-        saveLocationBtn.disabled = false;
-        saveLocationSpinner.classList.add('d-none');
+// --- Initialize Extracted Feature Modules ---
+initCalendar(renderRecordCard);
+initCsvExport();
+initStats();
+initLocations();
+initSettings(() => {
+    if (transportTypeSelect && transportTypeSelect.value === "public") {
+        handlePublicTransitChange();
     }
 });
-
-confirmDeleteLocationBtn.addEventListener('click', async () => {
-    if (!locationToDeleteId) return;
-
-    confirmDeleteLocationBtn.disabled = true;
-    deleteLocationSpinner.classList.remove('d-none');
-
-    try {
-        if (currentUser && currentUser.isGuest) {
-            let localData = JSON.parse(localStorage.getItem('guest_locations') || '[]');
-            localData = localData.filter(l => l.id !== locationToDeleteId);
-            localStorage.setItem('guest_locations', JSON.stringify(localData));
-            loadLocations();
-        } else {
-            await withTimeout(deleteDoc(doc(db, "locations", locationToDeleteId)), 15000, '刪除陣地逾時');
-        }
-        deleteLocationConfirmModal.hide();
-        locationToDeleteId = null;
-    } catch (error) {
-        console.error("Error deleting location:", error);
-        alert("刪除失敗: " + error.message);
-    } finally {
-        confirmDeleteLocationBtn.disabled = false;
-        deleteLocationSpinner.classList.add('d-none');
-    }
-});
-
-
-// --- Route Settings & Firestore Sync ---
-const settingHsrKm = document.getElementById('settingHsrKm');
-const settingHsrRoundTrip = document.getElementById('settingHsrRoundTrip');
-const settingHsrFee = document.getElementById('settingHsrFee');
-const settingBusKm = document.getElementById('settingBusKm');
-const settingBusRoundTrip = document.getElementById('settingBusRoundTrip');
-const settingBusFee = document.getElementById('settingBusFee');
-const settingDailyAllowance = document.getElementById('settingDailyAllowance');
-const saveRouteSettingsBtn = document.getElementById('saveRouteSettingsBtn');
-const routeSettingsForm = document.getElementById('routeSettingsForm');
-
-// Update local UI when inputs change
-const updateSettingsUI = () => {
-    if (!settingHsrKm || !settingBusKm) return;
-    const hsrKm = parseFloat(settingHsrKm.value) || 0;
-    settingHsrRoundTrip.textContent = (hsrKm * 2).toFixed(1).replace(/\.0$/, '');
-    settingHsrFee.textContent = Math.round(hsrKm * 2 * userSettings.pricePerKm);
-
-    const busKm = parseFloat(settingBusKm.value) || 0;
-    settingBusRoundTrip.textContent = (busKm * 2).toFixed(1).replace(/\.0$/, '');
-    settingBusFee.textContent = Math.round(busKm * 2 * userSettings.pricePerKm);
-};
-
-if (settingHsrKm) settingHsrKm.addEventListener('input', updateSettingsUI);
-if (settingBusKm) settingBusKm.addEventListener('input', updateSettingsUI);
-
-const loadSettings = async () => {
-    // Reset global state for new load
-    userSettings = {
-        hsrKm: 20,
-        busKm: 10,
-        pricePerKm: 3,
-        equipmentCatalog: [],
-        defaultDailyAllowance: 400
-    };
-
-    const current = window.firebaseData ? window.firebaseData.currentUser : (typeof currentUser !== 'undefined' ? currentUser : null);
-    const storageKey = (current && current.isGuest) ? 'userSettings_guest' : (current ? 'userSettings_' + current.uid : null);
-
-    // 1. Try local storage for the specific user/guest first
-    if (storageKey) {
-        const localStr = localStorage.getItem(storageKey);
-        if (localStr) {
-            try {
-                const parsed = JSON.parse(localStr);
-                userSettings = { ...userSettings, ...parsed };
-                if (!userSettings.equipmentCatalog) {
-                    userSettings.equipmentCatalog = [];
-                }
-            } catch (e) { console.error('Failed to parse local settings'); }
-        }
-    }
-
-    // 2. Overwrite with Cloud Sync if logged in (not guest)
-    if (current && !current.isGuest) {
-        try {
-            const { db, doc, getDoc } = window.firebaseData;
-            const docSnap = await getDoc(doc(db, "userSettings", current.uid));
-            if (docSnap.exists()) {
-                const cloudData = docSnap.data();
-                userSettings = { ...userSettings, ...cloudData };
-                if (!userSettings.equipmentCatalog) {
-                    userSettings.equipmentCatalog = [];
-                }
-                if (storageKey) {
-                    localStorage.setItem(storageKey, JSON.stringify(userSettings)); // sync to local
-                }
-            }
-        } catch(error) {
-            console.error("Error loading settings from Firestore:", error);
-        }
-    }
-
-    if (settingHsrKm) settingHsrKm.value = userSettings.hsrKm;
-    if (settingBusKm) settingBusKm.value = userSettings.busKm;
-    updateSettingsUI();
-
-    // Re-initialize equipment UI to reflect loaded catalog
-    initEquipmentUI();
-};
-
-// Hook into Equipment Settings modal to render on open
-const equipmentSettingsModalEl = document.getElementById('equipmentSettingsModal');
-if (equipmentSettingsModalEl) {
-    equipmentSettingsModalEl.addEventListener('show.bs.modal', () => {
-        renderEquipmentSettings();
-    });
-}
-
-// Populate modal inputs when opening Route Settings
-const routeSettingsModalEl = document.getElementById('routeSettingsModal');
-if (routeSettingsModalEl) {
-    routeSettingsModalEl.addEventListener('show.bs.modal', () => {
-        if (settingHsrKm) settingHsrKm.value = userSettings.hsrKm;
-        if (settingBusKm) settingBusKm.value = userSettings.busKm;
-        if (settingDailyAllowance) settingDailyAllowance.value = userSettings.defaultDailyAllowance || 400;
-        updateSettingsUI();
-    });
-}
-
-if (saveRouteSettingsBtn) {
-    saveRouteSettingsBtn.addEventListener('click', async () => {
-        if (routeSettingsForm && !routeSettingsForm.checkValidity()) {
-            routeSettingsForm.reportValidity();
-            return;
-        }
-
-        const newSettings = {
-            hsrKm: parseFloat(settingHsrKm.value) || 0,
-            busKm: parseFloat(settingBusKm.value) || 0,
-            pricePerKm: 3,
-            defaultDailyAllowance: parseFloat(settingDailyAllowance.value) || 400
-        };
-
-        // Save locally
-        localStorage.setItem('userSettings', JSON.stringify(newSettings));
-        userSettings = newSettings;
-
-        alert('設定已更新！');
-
-        // Sync to cloud
-        if (window.firebaseData && window.firebaseData.currentUser && !(currentUser && currentUser.isGuest)) {
-            try {
-                const { db, doc, setDoc } = window.firebaseData;
-                await setDoc(doc(db, "userSettings", window.firebaseData.currentUser.uid), newSettings, { merge: true });
-                console.log("Settings synced to Firestore successfully.");
-            } catch (error) {
-                console.error("Error syncing settings to Firestore:", error);
-                alert(`雲端同步失敗 (${error.code || 'unknown'}): ${error.message || '發生未知錯誤'}，但已儲存在本機`);
-            }
-        }
-
-        const modalEl = document.getElementById('routeSettingsModal');
-        if (modalEl) {
-            const modal = bootstrap.Modal.getInstance(modalEl);
-            if (modal) modal.hide();
-        }
-
-        // Trigger updates if modal is open
-        if (transportTypeSelect && transportTypeSelect.value === 'public') {
-            handlePublicTransitChange();
-        }
-    });
-}
-
-// Hook into existing global auth state updates, or handle it via a global setup.
-// We can just rely on the existing observer setting window.firebaseData.
-const checkAuthAndLoad = () => {
-    if ((currentUser && currentUser.isGuest) || (window.firebaseData && window.firebaseData.currentUser)) {
-        loadSettings();
-    } else {
-        setTimeout(checkAuthAndLoad, 500); // Check again in 500ms
-    }
-};
-checkAuthAndLoad();
-
-
-// Load settings initially (for guest mode / before auth loads)
-loadSettings();
-window.userSettings = userSettings;
-window.renderEquipmentSettings = renderEquipmentSettings;

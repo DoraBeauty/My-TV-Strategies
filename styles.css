@@ -1,0 +1,594 @@
+:root {
+    --color-scheme: light;
+    /* Light Mode Variables (Reference UI style) */
+    --bg-main: #f8f9fa;
+    --bg-hover: #e9ecef;
+    --bg-card: #ffffff;
+    --text-main: #212529;
+    --text-muted: #868e96;
+    --border-color: rgba(0, 0, 0, 0.08);
+
+    --brand-primary: #5266e8;  /* Blue from the "13" circle */
+    --brand-primary-light: rgba(82, 102, 232, 0.15);
+    --brand-green: #20c997;
+    --ios-red: #ff3b30;
+
+    --nav-bg: #f1f3f5;
+    --nav-active-bg: #ffffff;
+    --nav-text: #495057;
+    --nav-active-text: #212529;
+    --nav-shadow: 0 2px 8px rgba(0,0,0,0.05);
+
+    --calendar-pill-bg: rgba(82, 102, 232, 0.12);
+    --calendar-holiday: rgba(134, 142, 150, 0.15);
+}
+
+[data-theme="dark"] {
+    --color-scheme: dark;
+    /* Dark Mode Variables */
+    --bg-main: #121212;
+    --bg-hover: #2b2b2b;
+    --bg-card: #1e1e1e;
+    --text-main: #ffffff;
+    --text-muted: #ced4da;
+    --border-color: rgba(255, 255, 255, 0.08);
+
+    --brand-primary: #6b7eff;
+    --brand-primary-light: rgba(107, 126, 255, 0.2);
+    --brand-green: #38d9a9;
+    --ios-red: #ff453a;
+
+    --nav-bg: #2b2b2b;
+    --nav-active-bg: #3f3f3f;
+    --nav-text: #ced4da;
+    --nav-active-text: #ffffff;
+    --nav-shadow: 0 2px 8px rgba(0,0,0,0.3);
+
+    --calendar-pill-bg: rgba(107, 126, 255, 0.15);
+    --calendar-holiday: rgba(255, 255, 255, 0.1);
+    --accordion-icon-filter: invert(1) grayscale(100%) brightness(200%);
+}
+
+body {
+    background-color: var(--bg-main);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif;
+    color: var(--text-main);
+    -webkit-font-smoothing: antialiased;
+    transition: background-color 0.3s ease, color 0.3s ease;
+    overflow-x: hidden;
+}
+
+/* Navbar */
+.navbar {
+    background-color: var(--bg-card) !important;
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border-color);
+    transition: background-color 0.3s ease, border-color 0.3s ease;
+}
+.navbar-brand {
+    color: var(--text-main) !important;
+    font-weight: 600;
+    transition: color 0.3s ease;
+}
+
+/* Theme Toggle Button */
+#themeToggleBtn {
+    background: none;
+    border: none;
+    color: var(--text-main);
+    font-size: 1.2rem;
+    cursor: pointer;
+    padding: 8px;
+    border-radius: 50%;
+    transition: background-color 0.2s, color 0.3s;
+}
+#themeToggleBtn:hover {
+    background-color: var(--border-color);
+}
+
+/* Modern Segmented Navigation */
+.modern-segmented-control {
+    background: var(--nav-bg);
+    border-radius: 20px;
+    padding: 6px;
+    display: flex;
+    position: relative;
+    margin-bottom: 20px;
+    margin-top: 10px;
+    box-shadow: inset 0 2px 4px rgba(0,0,0,0.02);
+    transition: background-color 0.3s;
+}
+.modern-segmented-control .btn {
+    flex: 1;
+    border: none;
+    color: var(--nav-text);
+    font-weight: 600;
+    border-radius: 14px;
+    padding: 10px 0;
+    z-index: 2;
+    transition: color 0.3s;
+    background: transparent;
+}
+.modern-segmented-control .btn-check:checked + .btn {
+    color: var(--brand-primary);
+}
+.segment-slider {
+    position: absolute;
+    top: 6px;
+    bottom: 6px;
+    background: var(--nav-active-bg);
+    border-radius: 14px;
+    z-index: 1;
+    transition: transform 0.3s cubic-bezier(0.4, 0, 0.2, 1), width 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    box-shadow: var(--nav-shadow);
+}
+
+/* Accordion Fixes for Dark Mode */
+.accordion-button:not(.collapsed) {
+    background-color: var(--bg-hover) !important;
+    color: var(--text-main) !important;
+    box-shadow: none;
+}
+.accordion-button::after {
+    filter: var(--accordion-icon-filter, none);
+}
+
+/* Mobile Icon Button overrides */
+@media (max-width: 767.98px) {
+    .mobile-icon-btn {
+        width: 32px !important;
+        height: 32px !important;
+        padding: 0 !important;
+    }
+}
+@media (min-width: 768px) {
+    .mobile-icon-btn {
+        height: 32px !important;
+    }
+}
+
+/* Haptic-like Active States */
+.btn, .record-card, .fab, .delete-receipt-btn, .cal-day-cell {
+    transition: transform 0.15s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.3s ease, box-shadow 0.3s ease, color 0.3s ease;
+}
+.btn:active, .record-card:active, .fab:active {
+    transform: scale(0.96) !important;
+}
+
+/* Cards */
+.record-card {
+    border: none;
+    border-radius: 16px;
+    background: var(--bg-card);
+    box-shadow: var(--nav-shadow);
+    color: var(--text-main);
+}
+.status-settled {
+    opacity: 0.8;
+    background: var(--nav-bg);
+}
+
+/* Form Inputs (Updated for Clarity) */
+.ios-input-group {
+    margin-bottom: 1.25rem;
+}
+.ios-input-label {
+    font-size: 13px;
+    text-transform: uppercase;
+    color: var(--text-muted);
+    margin-left: 8px;
+    margin-bottom: 6px;
+    font-weight: 600;
+}
+.ios-input {
+    background: var(--bg-card);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 12px 16px;
+    font-size: 16px; /* Prevents iOS zoom */
+    width: 100%;
+    transition: border-color 0.2s, box-shadow 0.2s;
+    display: block;
+    color: var(--text-main);
+}
+.ios-input:focus {
+    outline: none;
+    border-color: var(--brand-primary);
+    box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.15);
+    background: var(--bg-card);
+}
+
+.ios-form-group {
+    background: transparent;
+}
+
+/* Smooth slide/fade for dynamic sections */
+.slide-section {
+    overflow: hidden;
+    max-height: 0;
+    opacity: 0;
+    transition: max-height 0.3s cubic-bezier(0.4, 0, 0.2, 1), opacity 0.3s ease, margin 0.3s ease;
+}
+.slide-section.show {
+    max-height: 500px;
+    opacity: 1;
+    margin-top: 0.25rem;
+}
+
+/* FAB */
+.fab {
+    position: fixed;
+    bottom: 30px;
+    right: 20px;
+    width: 56px;
+    height: 56px;
+    border-radius: 28px;
+    font-size: 28px;
+    box-shadow: 0 4px 12px var(--brand-primary-light);
+    z-index: 1000;
+    background-color: var(--brand-primary);
+    border: none;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: white;
+}
+
+/* Receipt Item */
+.receipt-item {
+    border: 1px solid var(--border-color);
+    background: var(--bg-card);
+    padding: 16px;
+    border-radius: 12px;
+    margin-bottom: 20px;
+    margin-top: 10px;
+    position: relative;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.02);
+    animation: slideIn 0.3s cubic-bezier(0.4, 0, 0.2, 1) forwards;
+    opacity: 0;
+    transform: translateY(10px);
+}
+
+@keyframes slideIn {
+    to {
+        opacity: 1;
+        transform: translateY(0);
+    }
+}
+
+.receipt-thumbnail {
+    width: 60px;
+    height: 60px;
+    object-fit: cover;
+    border-radius: 8px;
+}
+.delete-receipt-btn {
+    position: absolute;
+    top: -12px;
+    right: -12px;
+    color: white;
+    background: var(--ios-red);
+    border: none;
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+    font-size: 18px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 8px rgba(0,0,0,0.3);
+    z-index: 10;
+}
+
+/* Modal styling */
+.modal-content {
+    border-radius: 20px;
+    border: none;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.1);
+    background: var(--bg-main);
+}
+.modal-header {
+    border-bottom: 1px solid var(--border-color);
+    background: var(--bg-card);
+    border-radius: 20px 20px 0 0;
+    backdrop-filter: blur(10px);
+}
+.modal-footer {
+    border-top: 1px solid var(--border-color);
+    background: var(--bg-card);
+    border-radius: 0 0 20px 20px;
+    backdrop-filter: blur(10px);
+}
+[data-theme="dark"] .modal-header .btn-close {
+    filter: invert(1) grayscale(100%) brightness(200%);
+}
+[data-theme="dark"] .input-group-text {
+    background-color: var(--bg-hover);
+    color: var(--text-main);
+    border-color: var(--border-color);
+}
+
+#loginView, #dashboardView, #calendarViewWrapper {
+    display: none;
+}
+
+/* Custom Calendar Styles */
+.custom-calendar {
+    user-select: none;
+    font-family: inherit;
+    padding: 0 10px 10px;
+}
+.calendar-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 15px;
+    margin-bottom: 10px;
+}
+.calendar-header h5 {
+    margin: 0;
+    font-weight: 700;
+}
+.calendar-header button {
+    background: var(--bg-hover);
+    border: none;
+    color: var(--text-main);
+    border-radius: 50%;
+    width: 36px;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition: background 0.2s;
+}
+.calendar-header button:active {
+    background: var(--border-color);
+}
+.calendar-weekdays {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    text-align: center;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    margin-bottom: 8px;
+}
+.calendar-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 4px;
+    row-gap: 8px;
+}
+.calendar-cell {
+    position: relative;
+    aspect-ratio: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.95rem;
+    font-weight: 500;
+    cursor: pointer;
+    border-radius: 50%;
+    margin: 0 auto;
+    width: 36px;
+    height: 36px;
+    z-index: 2;
+    transition: background 0.2s;
+}
+.calendar-cell.other-month {
+    color: var(--text-muted);
+    opacity: 0.5;
+}
+.calendar-cell.today {
+    color: var(--brand-primary);
+    font-weight: 700;
+}
+.calendar-cell.selected {
+    background-color: var(--brand-primary);
+    color: white !important;
+}
+
+/* Continuous Trip Background Layer */
+.calendar-day-wrapper {
+    position: relative;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+}
+.trip-highlight {
+    position: absolute;
+    top: 50%;
+    transform: translateY(-50%);
+    height: 30px;
+    background-color: var(--calendar-pill-bg);
+    z-index: 1;
+}
+.trip-highlight.single {
+    width: 100%;
+    border-radius: 15px;
+}
+.trip-highlight.start {
+    left: 50%;
+    width: 50%;
+    border-top-left-radius: 15px;
+    border-bottom-left-radius: 15px;
+}
+.trip-highlight.end {
+    right: 50%;
+    width: 50%;
+    border-top-right-radius: 15px;
+    border-bottom-right-radius: 15px;
+}
+
+/* Status colors for trip highlights */
+.trip-highlight.settled {
+    background-color: rgba(40, 167, 69, 0.2) !important; /* light green for settled */
+}
+.trip-highlight.unsettled {
+    background-color: var(--calendar-pill-bg) !important; /* default brand color for unsettled */
+}
+[data-theme="dark"] .trip-highlight.settled {
+    background-color: rgba(40, 167, 69, 0.3) !important;
+}
+.trip-highlight.mid {
+    left: 0;
+    width: 100%;
+}
+
+/* Adjust list container margins for details panel to look cohesive */
+#calendarRecordsContainer .record-card {
+    border: none !important;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.05) !important;
+    margin-bottom: 0 !important;
+}
+
+.bg-custom-card { background-color: var(--bg-card) !important; border-color: var(--border-color) !important; color: var(--text-main) !important; }
+input.bg-custom-light, .bg-custom-light { background-color: var(--bg-hover) !important; color: var(--text-main) !important; color-scheme: var(--color-scheme, light); }
+input.text-main-custom, .text-main-custom { color: var(--text-main) !important; }
+
+.btn-custom-light {
+    background-color: var(--bg-hover);
+    color: var(--text-main);
+    border: 1px solid var(--border-color);
+}
+.btn-custom-light:hover,
+.btn-custom-light:focus-visible {
+    background-color: #dee2e6;
+    border-color: rgba(0, 0, 0, 0.14);
+}
+[data-theme="dark"] .btn-custom-light {
+    background-color: #2f3136;
+    border-color: rgba(255, 255, 255, 0.12);
+}
+[data-theme="dark"] .btn-custom-light:hover,
+[data-theme="dark"] .btn-custom-light:focus-visible {
+    background-color: #3d4047;
+    border-color: rgba(255, 255, 255, 0.2);
+}
+[data-theme="dark"] input::placeholder,
+[data-theme="dark"] textarea::placeholder {
+    color: var(--text-muted) !important;
+    opacity: 0.65;
+}
+#exportBtn, #statsNavBtn {
+    white-space: nowrap;
+    flex-shrink: 0;
+}
+
+.text-muted { color: var(--text-muted) !important; }
+[data-theme="dark"] .btn-outline-secondary {
+    color: var(--text-muted);
+    border-color: var(--text-muted);
+}
+[data-theme="dark"] .btn-outline-secondary:hover {
+    background-color: var(--text-muted);
+    color: var(--bg-card);
+}
+
+/* Settlement Reconciliation & Discrepancy Styles */
+.reconcile-summary-box {
+    background-color: var(--bg-hover);
+    border: 1px solid var(--border-color);
+    border-radius: 12px;
+    padding: 10px 12px;
+}
+.diff-negative { color: #dc3545 !important; }
+.diff-positive { color: #198754 !important; }
+.diff-zero { color: var(--text-muted) !important; }
+[data-theme="dark"] .diff-negative { color: #ff6b7a !important; }
+[data-theme="dark"] .diff-positive { color: #51cf66 !important; }
+
+.reconcile-diff-card {
+    transition: background 0.25s ease, border-color 0.25s ease;
+}
+.reconcile-diff-card.diff-card-negative {
+    background: linear-gradient(135deg, #ffe3e3, #ffc9c9);
+    color: #212529;
+}
+.reconcile-diff-card.diff-card-positive {
+    background: linear-gradient(135deg, #d3f9d8, #b2f2bb);
+    color: #212529;
+}
+.reconcile-diff-card.diff-card-zero {
+    background: linear-gradient(135deg, #e9ecef, #dee2e6);
+    color: #212529;
+}
+.stats-filter-pill {
+    border: 1px solid var(--border-color);
+    background-color: var(--bg-card);
+    color: var(--text-main);
+    font-size: 0.82rem;
+    font-weight: 600;
+    padding: 5px 12px;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+.stats-filter-pill.active {
+    background-color: var(--brand-primary);
+    border-color: var(--brand-primary);
+    color: #ffffff;
+}
+
+/* Soft Bottom Toast Notifications */
+.app-toast-container {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    z-index: 1090;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+    width: min(92vw, 400px);
+    pointer-events: none;
+}
+.app-toast {
+    pointer-events: auto;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    width: 100%;
+    padding: 12px 16px;
+    border-radius: 14px;
+    font-size: 0.92rem;
+    font-weight: 600;
+    line-height: 1.4;
+    background-color: rgba(33, 37, 41, 0.94);
+    color: #ffffff;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    opacity: 0;
+    transform: translateY(16px) scale(0.97);
+    transition: opacity 0.22s ease, transform 0.22s cubic-bezier(0.22, 1, 0.36, 1);
+    cursor: pointer;
+    word-break: break-word;
+}
+.app-toast.show {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+}
+.app-toast.toast-success {
+    background-color: rgba(25, 135, 84, 0.95);
+}
+.app-toast.toast-warning {
+    background-color: rgba(180, 83, 9, 0.95);
+}
+.app-toast.toast-danger {
+    background-color: rgba(201, 42, 42, 0.95);
+}
+[data-theme="dark"] .app-toast {
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.5);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+}
+.app-toast-icon {
+    font-size: 1.15rem;
+    flex-shrink: 0;
+}
+.app-toast-msg {
+    flex: 1;
+    white-space: pre-line;
+}
