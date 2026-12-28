@@ -1907,7 +1907,7 @@ const renderRecordCard = (record, container = recordsContainer) => {
         allReceipts.forEach(r => {
             if (r.url) {
                 receiptsHtml += `<div class="d-flex justify-content-between text-muted small">
-                    <span><a href="${r.url}" target="_blank" class="text-decoration-none"><i class="bi bi-file-earmark-image me-1"></i>${escapeHtml(r.name)}</a></span>
+                    <span><a href="${escapeHtml(r.url)}" target="_blank" rel="noopener noreferrer" class="text-decoration-none"><i class="bi bi-file-earmark-image me-1"></i>${escapeHtml(r.name)}</a></span>
                     <span>$${r.price}</span>
                 </div>`;
             } else {
